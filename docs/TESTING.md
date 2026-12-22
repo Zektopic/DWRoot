@@ -72,7 +72,17 @@
 
 ### App test
 
-(filled in after the full APK with engines is installed)
+- `scripts/build_apk.sh` (aapt2 + javac + d8 + zipalign + apksigner, no Gradle)
+  builds a 16 MB APK containing `libdfengine.so`, `libbootstrap.so`,
+  `libdwengine.so`, `libdcengine.so`, `libglengine.so` and the 88 GhostLock
+  profiles.
+- Installed on the SM-M215F. The preflight panel and selector were verified
+  through a `uiautomator` dump (text above), including `DC DirtyClone [READY]`.
+- End-to-end `Launch Root` from the UI requires the device to be unlocked; the
+  phone was on its pattern/fingerprint lock screen during the automated test,
+  so UI invocation of the DirtyClone path is left for the next interactive
+  run. The headless pieces (`fmt::v6` cave resolution, no-broker SA options,
+  engine build, APK packaging) are verified independently.
 
 ## GhostLock engine smoke test
 
