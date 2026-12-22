@@ -1,0 +1,20 @@
+LSPrivilege NOTICE
+
+DirtyWrap backend provenance
+
+DirtyWrap research and proof-of-concept credit:
+  Juan Agustin Niccolini (@agusnicco)
+  https://agus.red/DirtyWrap
+
+Additional research and integration reference:
+  HoneyWhiteCloud DirtyWrap-Android
+  DFRoot and DWRoot credits are acknowledged for related prior research.
+
+This repository's DirtyWrap backend (cve_2026_145930) is an independent
+clean-room implementation written from a functional specification. No upstream
+DirtyWrap, DirtyWrap-Android, DFRoot, or DWRoot source code or prebuilt
+artifacts are vendored in this repository.
+
+Files under kernel/cve_2026_145930 remain licensed under GPL-2.0-only under the
+existing kernel license (kernel/LICENSE). All other parts of the repository
+remain licensed under GPL-3.0-or-later (LICENSE).

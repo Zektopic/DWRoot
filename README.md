@@ -1,0 +1,189 @@
+# DWRoot
+
+A multi-exploit temporary-root app for Android, in the spirit of
+[DFRoot](https://github.com/diabl0w/DFRoot), with an explicit exploit selector:
+
+| Selector | Exploit | CVE | Engine (source of truth) | License |
+| --- | --- | --- | --- | --- |
+| DF | DirtyFrag | CVE-2026-43284 | `engines/df` (from DFRoot) | GPL-2.0 |
+| DW | DirtyWrap (kTLS) | CVE-2026-145930 | `engines/dw` (from DirtyWrap-Android) | GPL-2.0 |
+| GL | GhostLock (PI-futex) | CVE-2026-43499 | `engines/gl` (LSPrivilege native engine + profiles) | GPL-3.0 (engine), GPL-2.0 (kernel modules) |
+| DC | DirtyClone (GRO/ESP) | CVE-2026-43503 | `engines/dc` (from dirtyclone-cli) | GPL-3.0 |
+
+`Auto` runs a preflight check and picks the first applicable exploit in the
+order DF → DW → DC → GL.
+
+> **Authorized devices only.** These are kernel privilege-escalation exploits.
+> They modify page cache in RAM, can crash or reboot the device, and in the
+> worst case leave it unstable until a reboot. Use only hardware you own or
+> are explicitly authorized to test. Nothing here unlocks a bootloader, flashes
+> a partition, or survives a reboot.
+
+## What "Android 7+" means here
+
+The APK is built with `minSdk 24` (Android 7.0) and `arm64-v8a`, and it will
+install and run its preflight on Android 7+. That does **not** mean every
+exploit works on every Android 7+ device: each engine depends on the kernel,
+kernel config and SELinux policy. The app checks these and only enables the
+exploits whose preconditions are present:
+
+| Exploit | Minimum Android | Kernel conditions | Other requirements |
+| --- | --- | --- | --- |
+| DF DirtyFrag | 9 (API 28, `IpSecManager`) | GKI 5.10/5.15/6.1/6.6/6.12/6.18 before the stable fix (5.10.255, 5.15.205, 6.1.171, 6.6.138, 6.12.87, 6.18.28, 7.0.5) | `/apex/.../crash_dump64`, writable-by-init app data dir, loadable unsigned module, SU manager with `libksud.so` (KernelSU/SukiSU/KowSU/APatch). 4K pages, arm64. |
+| DW DirtyWrap | 9 | v4.20 up to the fix (6.1.195, 6.6.165, 6.12.122, 6.18.68, 7.3.9, 7.4-rc6). 5.10/5.15 went EOL without a fix | `CONFIG_TLS` and the `tls` module/ULP already loaded (`/proc/sys/net/ipv4/tcp_available_ulp` contains `tls`, or `tls` in `/proc/modules`). GKI builds after Jan 2026 disabled `CONFIG_TLS`; some OEM kernels still ship it. 4K pages. |
+| DC DirtyClone | 9 | 3.9–5.10.256, 5.11–5.15.207, 5.16–6.1.173, 6.2–6.6.140, 6.7–6.12.90, 6.13–6.18.32, 6.19–7.0.9 (fixes: 5.10.257, 5.15.208, 6.1.174, 6.6.141, 6.12.91, 6.18.33, 7.0.10, 7.1-rc5) | `libbase.so` with `~LogMessage`, loopback UDP, `app_process`/IpSecManager. 4K pages, arm64. |
+| GL GhostLock | profile-defined (engine verified to start on Android 11; bundled profiles target 5.10–6.18) | Exact `uname -r` match against a bundled LSPrivilege profile (88 profiles, kernels 5.10–6.18) | arm64, profile in `assets/glprofiles`. This is inherently per-build: an exact kernel release is required. |
+
+So on Android 7/8 (API 24–27) only GhostLock could apply, and only if the
+device kernel exactly matches a bundled profile (the bundled profile set
+starts at 5.10, so in practice Android 12+). DF/DW/DC all depend on
+`IpSecManager` (API 28) or kTLS. There is no single kernel bug that covers all
+Android 7+ devices; DWRoot makes the constraint explicit instead of claiming
+universal support.
+
+### Non-GKI kernels (e.g. Samsung Exynos 9611, kernel 4.14)
+
+**DirtyClone (DC) is the non-GKI path.** It needs no kernel module, no KMI
+match and no APEX layout: it patches `libbase.so` (system lib on non-APEX
+devices), gets init-domain execution and starts a root daemon. On the test
+SM-M215F (Android 11, kernel 4.14.113) the device has no
+`/apex/com.android.runtime/bin/crash_dump64`, no `/apex/.../libbase.so`,
+`CONFIG_KPROBES` and `CONFIG_TLS` are absent, and `tcp_available_ulp` is
+empty — so DF and DW are correctly disabled and `Auto` picks DC.
+
+DF and DW remain GKI-oriented: they hard-code the APEX `crash_dump64` path,
+the `vendor_file`/`vendor_modprobe` chain and KMI-built `dfroot.ko`. GhostLock
+is profile-driven and can cover non-GKI kernels if an exact `uname -r` PRIV1
+profile is added under `app/src/main/assets/glprofiles/` (LSPrivilege ships
+boot.img/OTA profile extractors).
+
+## How it works
+
+The app is a thin UI + preflight + launcher. Each exploit is a standalone
+aarch64 program packaged as `lib<name>.so` in the APK's native library
+directory and executed as its own process (not linked into the app):
+
+- **DF** (`libdfengine.so` + `libbootstrap.so`): the app creates an AES-CBC
+  ESP-in-UDP transform with `IpSecManager` and passes the encap port, SPI and
+  key to the engine. The engine performs the ESP page-cache writes, patches
+  `crash_dump64` with a `splicehelper`, writes `dfroot.ko` into a vendor
+  `.so`, hooks libc++'s `std::ostream::sentry`, triggers init to run
+  shellcode, transitions to `vendor_modprobe` and `insmod`s the module. The
+  module makes SELinux permissive and runs `bootstrap`, which reads
+  `/data/user_de/0/dw.root/dwroot.conf` and late-loads the selected SU
+  manager's `ksud`/`apd`.
+- **DW** (`libdwengine.so`): single self-contained binary from
+  DirtyWrap-Android. Stage 0 overwrites the page cache of `/system/bin/iptables`
+  via the kTLS `sk_msg_clone` cursor bug so netd re-execs a payload on
+  `127.0.0.1:45678`; stage 1 runs the same `crash_dump → libc++ → init →
+  vendor_modprobe → dfroot.ko` chain. Staging paths are patched from
+  `/data/local/tmp/dwroot` to `/data/user_de/0/dw.root` so the app can write
+  them. After `full` starts the root shell, the command box sends commands to
+  the engine's stdin.
+- **DC** (`libdcengine.so`): DirtyClone CLI with an added Android 9–12 (`fmt`
+  v6) cave symbol list for `libbase.so`. The app runs `-v [-z] -S` to install
+  the init relay + daemon, then `-C -c <cmd>` for commands. The command box
+  runs further `-C -c` commands through the same root daemon.
+- **GL** (`libglengine.so`): LSPrivilege's native engine. The app copies the
+  bundled PRIV1 profile whose name equals `uname -r` and runs
+  `--load-prebuilt-profile <bin>` with `LSPRIVILEGE_HOME`/`TMPDIR` set to the
+  app files dir and `LSPRIVILEGE_KSUD` pointing at the staged `ksud`.
+
+The `applicationId` is `dw.root` so the device-protected data directory
+(`/data/user_de/0/dw.root`) is exactly the fallback path baked into the
+DirtyWrap-Android `dfroot.ko`/`bootstrap`.
+
+## Layout
+
+```
+app/                 Android app (Java, minSdk 24, arm64-v8a)
+  src/main/java/dw/root/
+    MainActivity.java       device panel, exploit selector, SU manager picker, command box
+    ExploitRunner.java      preflight, kernel-range checks, engine dispatch
+    DirtyFragEngine.java    IpSecManager AES-CBC setup + libdfengine.so
+    GhostLockEngine.java    exact-profile lookup + libglengine.so
+    BootReceiver.java       optional start-at-boot (Auto)
+  src/main/jniLibs/arm64-v8a/   built engines (see scripts/build_engines.sh)
+  src/main/assets/glprofiles/   LSPrivilege PRIV1 profiles, named by uname -r
+engines/
+  df/   DFRoot sources (exp.c, libcxx.S, splicehelper.c, bootstrap.c, lkm/) + ko/
+  dw/   DirtyWrap-Android sources and prebuilt blobs (GPL-2.0)
+  dc/   dirtyclone-cli sources (GPL-3.0), with Android 11 cave symbols added
+  gl/   LSPrivilege prebuilt native engine + profiles (GPL-3.0)
+scripts/build_engines.sh   builds DF/DW/DC with NDK, installs GL binary + profiles
+scripts/fetch_gl.sh        re-downloads LSPrivilege release assets if needed
+docs/                      architecture and test notes
+```
+
+## Build
+
+Prerequisites (Linux recommended; all steps also work from Git Bash):
+
+- JDK 21 (`JAVA_HOME`), Android SDK with platform/build-tools and NDK r29
+  (`ANDROID_NDK_HOME`), `xxd`, `unzip`.
+- Android SDK Platform 37 + Build-Tools 37.0.0 (AGP 9.4.0, Gradle 9.7.1).
+
+```sh
+# 1. native engines -> app/src/main/jniLibs/arm64-v8a + assets/glprofiles
+bash scripts/build_engines.sh
+
+# 2. APK
+./gradlew :app:assembleDebug
+# output: app/build/outputs/apk/debug/DWRoot_0.1.apk
+
+# 3. install
+adb install -r app/build/outputs/apk/debug/DWRoot_0.1.apk
+```
+
+`scripts/build_engines.sh` uses `$HOME/android-sdk/ndk/29.0.14206865` by
+default; override `ANDROID_NDK_HOME`, `ANDROID_JAR`, `D8` and `JAVA_HOME` as
+needed.
+
+## Usage
+
+1. Install a KernelSU-compatible manager (KernelSU, SukiSU Ultra, ReSukiSU,
+   BakaSU, KowSU) or APatch if you want `ksud`/`apd` late-load.
+2. Open DWRoot. The top panel shows model, Android version, security patch,
+   kernel release, ABI, page size, SELinux, kTLS state and which exploits are
+   applicable.
+3. Pick an exploit (or leave **Auto**), pick the SU manager, tap **Launch
+   Root**.
+4. For DirtyWrap and DirtyClone, use the command box at the bottom to run
+   commands as root (DW: written to the engine's root shell stdin; DC: `-C -c`
+   against the root daemon). For DF/GL, the selected SU manager provides `su`.
+
+Recovery is a reboot: page-cache patches, the module and SELinux state all
+reset. Do not run `setenforce 1` inside a DirtyWrap/DirtyClone root shell that
+was started with permissive mode.
+
+## Licensing and credits
+
+DWRoot is a combined distribution of separate programs:
+
+- `app/`, `engines/df/`: GPL-2.0, derived from
+  [diabl0w/DFRoot](https://github.com/diabl0w/DFRoot). `engines/df/bootstrap.c`,
+  the embedded `ko/dfroot-*.ko` and `engines/df/lkm/dfroot.c` come from
+  [HoneyWhiteCloud/DirtyWrap-Android](https://github.com/honeywhitecloud/dirtywrap-android)
+  (GPL-2.0) because its module probes both `/data/local/tmp/dwroot` and
+  `/data/user_de/0/dw.root`.
+- `engines/dw/`: GPL-2.0, from
+  [HoneyWhiteCloud/DirtyWrap-Android](https://github.com/honeywhitecloud/dirtywrap-android).
+  Local change: staging directory patched to `/data/user_de/0/dw.root`.
+- `engines/dc/`: GPL-3.0, from
+  [flipphoneguy/dirtyclone-cli](https://github.com/flipphoneguy/dirtyclone-cli)
+  (based on DirtyCloneAndroid by vanshsantoshi). Local change: Android 9–12
+  `fmt::v6` `fallback_format<double>` / `format_float<double>` cave symbols.
+- `engines/gl/`: GPL-3.0, LSPrivilege native binary and kernel profiles from
+  [LSPosed/LSPrivilege](https://github.com/LSPosed/LSPrivilege) pre-release
+  (`lsprivilege`, `LSPrivilege-kernel-profiles.zip`). See `engines/gl/NOTICE`.
+  LSPrivilege's `kernel/` sources are GPL-2.0-only.
+
+Each engine is an independent executable invoked through `ProcessBuilder`;
+licenses and full corresponding sources live in their own `engines/*`
+directories.
+
+Vulnerability research credits: Juan Agustín Niccolini / @agusnicco
+(DirtyWrap), diabl0w (DFRoot), HoneyWhiteCloud (DirtyWrap-Android),
+flipphoneguy / vanshsantoshi (DirtyClone), LSPosed / LSPrivilege and its
+upstreams (GhostLock), and the `awesome-temporary-root` maintainers for the
+patch-floor references.
