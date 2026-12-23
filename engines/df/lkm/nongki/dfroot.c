@@ -69,6 +69,48 @@ static int __nocfi patch_fn_ret_zero(void *fn)
     return 0;
 }
 
+static int __nocfi patch_fn_insns(void *fn, const u32 *insns, int cnt)
+{
+    insn_patch_t insn_patch_text;
+    void *addrs[12];
+    u32 copy[12];
+    int i;
+
+    if (cnt > 12)
+        return -EINVAL;
+    insn_patch_text = (insn_patch_t) kallsyms_lookup_name("aarch64_insn_patch_text");
+    if (!insn_patch_text) {
+        pr_warn("dfroot: aarch64_insn_patch_text not found\n");
+        return -ENOENT;
+    }
+    for (i = 0; i < cnt; i++) {
+        addrs[i] = (u8 *) fn + i * 4;
+        copy[i] = insns[i];
+    }
+    if (insn_patch_text(addrs, copy, cnt)) {
+        pr_warn("dfroot: patch failed at %px\n", fn);
+        return -EIO;
+    }
+    return 0;
+}
+
+/* Replacement body for avc_has_perm_noaudit(). On entry x5 = struct av_decision
+ * (returned in x0). Grants every permission and fills the decision with
+ * all-allowed so callers that audit/check avd->allowed agree. This lives in
+ * kernel text (not module memory) because the module unloads afterwards.
+ * (The vendor binary has no avc_denied symbol in kallsyms, and several hooks
+ * such as inode permission checks call avc_has_perm_noaudit directly.) */
+static const u32 avc_allow_all_insns[] = {
+    0xD503201F,  // nop
+    0x529FFFE6,  // movz w6, #0xffff
+    0x72BFFFE6,  // movk w6, #0xffff, lsl #16   -> w6 = 0xffffffff
+    0xB90000A6,  // str  w6, [x5]               -> avd->allowed = ~0
+    0xB90004BF,  // str  wzr, [x5, #4]          -> auditallow = 0
+    0xB90008BF,  // str  wzr, [x5, #8]          -> auditdeny = 0
+    0x52800000,  // mov  w0, #0
+    0xD65F03C0,  // ret
+};
+
 static void drop_page_cache(const char *path, kern_path_t kern_path_fn,
                             invalidate_t invalidate_fn, path_put_t path_put_fn)
 {
@@ -149,6 +191,33 @@ static int __nocfi __init dfroot_init(void)
         }
     }
 #endif
+
+    /* On SM-M215F (BUG2) writing selinux_enforcing = 0 flips getenforce to
+     * Permissive, but AVC denials are still returned as -EACCES (observed:
+     * kworker UMH exec of /system/bin/sh got execute_no_trans denied with
+     * permissive=0). Bypass the AVC itself. The vendor binary has no
+     * avc_denied symbol in kallsyms, so replace avc_has_perm_noaudit() - the
+     * entry point used directly by inode permission checks - with a stub that
+     * grants everything, and neutralize the audited/extended wrappers. */
+    fn = (void *) kallsyms_lookup_name("avc_has_perm_noaudit");
+    if (fn) {
+        if (!patch_fn_insns(fn, avc_allow_all_insns,
+                            ARRAY_SIZE(avc_allow_all_insns)))
+            pr_info("dfroot: avc_has_perm_noaudit patched @ %px\n", fn);
+        else
+            pr_warn("dfroot: avc_has_perm_noaudit patch failed @ %px\n", fn);
+    } else {
+        pr_warn("dfroot: avc_has_perm_noaudit not found\n");
+    }
+    fn = (void *) kallsyms_lookup_name("avc_has_perm");
+    if (fn && !patch_fn_ret_zero(fn))
+        pr_info("dfroot: avc_has_perm patched @ %px\n", fn);
+    fn = (void *) kallsyms_lookup_name("avc_has_perm_flags");
+    if (fn && !patch_fn_ret_zero(fn))
+        pr_info("dfroot: avc_has_perm_flags patched @ %px\n", fn);
+    fn = (void *) kallsyms_lookup_name("avc_has_extended_perms");
+    if (fn && !patch_fn_ret_zero(fn))
+        pr_info("dfroot: avc_has_extended_perms patched @ %px\n", fn);
 
     /* Samsung DEFEX, when built in (CONFIG_SECURITY_DEFEX is off on M21). */
     fn = (void *) kallsyms_lookup_name("task_defex_enforce");
