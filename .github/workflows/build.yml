@@ -16,7 +16,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - name: Install platform & build-tools
         run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
 
