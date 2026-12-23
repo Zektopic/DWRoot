@@ -46,6 +46,7 @@ public class MainActivity extends Activity implements IReporter {
     private Button btnSend;
     private EditText editCommand;
     private CheckBox checkPermissive;
+    private CheckBox checkSkipKsu;
 
     private Context mDeCtx;
     private final Handler mMain = new Handler(Looper.getMainLooper());
@@ -80,6 +81,11 @@ public class MainActivity extends Activity implements IReporter {
         btnSend = findViewById(R.id.btnSend);
         editCommand = findViewById(R.id.editCommand);
         checkPermissive = findViewById(R.id.checkPermissive);
+        checkSkipKsu = findViewById(R.id.checkSkipKsu);
+        SharedPreferences prefs = mDeCtx.getSharedPreferences(ExploitRunner.PREFS_NAME, Context.MODE_PRIVATE);
+        checkSkipKsu.setChecked(prefs.getBoolean("skip_ksu", false));
+        checkSkipKsu.setOnCheckedChangeListener((btn, checked) ->
+                prefs.edit().putBoolean("skip_ksu", checked).apply());
 
         editCommand.setText("id; getenforce; uname -r");
 
