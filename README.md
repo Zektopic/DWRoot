@@ -29,7 +29,7 @@ exploits whose preconditions are present:
 
 | Exploit | Minimum Android | Kernel conditions | Other requirements |
 | --- | --- | --- | --- |
-| DF DirtyFrag | 9 (API 28, `IpSecManager`) | GKI 5.10/5.15/6.1/6.6/6.12/6.18 before the stable fix (5.10.255, 5.15.205, 6.1.171, 6.6.138, 6.12.87, 6.18.28, 7.0.5) | `/apex/.../crash_dump64`, writable-by-init app data dir, loadable unsigned module, SU manager with `libksud.so` (KernelSU/SukiSU/KowSU/APatch). 4K pages, arm64. |
+| DF DirtyFrag | 9 (API 28, `IpSecManager`) | GKI 5.10/5.15/6.1/6.6/6.12/6.18 before the stable fix (5.10.255, 5.15.205, 6.1.171, 6.6.138, 6.12.87, 6.18.28, 7.0.5). Also has a non-GKI 4.14 port for the Samsung Exynos 9611 SM-M215F (`4.14.113-21183318`) — see below. | `/apex/.../crash_dump64` (or `/system/bin/crash_dump64` on the non-GKI port), writable-by-init app data dir, loadable unsigned module, SU manager with `libksud.so` (KernelSU/SukiSU/KowSU/APatch). 4K pages, arm64. |
 | DW DirtyWrap | 9 | v4.20 up to the fix (6.1.195, 6.6.165, 6.12.122, 6.18.68, 7.3.9, 7.4-rc6). 5.10/5.15 went EOL without a fix | `CONFIG_TLS` and the `tls` module/ULP already loaded (`/proc/sys/net/ipv4/tcp_available_ulp` contains `tls`, or `tls` in `/proc/modules`). GKI builds after Jan 2026 disabled `CONFIG_TLS`; some OEM kernels still ship it. 4K pages. |
 | DC DirtyClone | 9 | 3.9–5.10.256, 5.11–5.15.207, 5.16–6.1.173, 6.2–6.6.140, 6.7–6.12.90, 6.13–6.18.32, 6.19–7.0.9 (fixes: 5.10.257, 5.15.208, 6.1.174, 6.6.141, 6.12.91, 6.18.33, 7.0.10, 7.1-rc5) | `libbase.so` with `~LogMessage`, loopback UDP, `app_process`/IpSecManager. 4K pages, arm64. |
 | GL GhostLock | profile-defined (engine verified to start on Android 11; bundled profiles target 5.10–6.18) | Exact `uname -r` match against a bundled LSPrivilege profile (88 profiles, kernels 5.10–6.18) | arm64, profile in `assets/glprofiles`. This is inherently per-build: an exact kernel release is required. |
@@ -43,19 +43,56 @@ universal support.
 
 ### Non-GKI kernels (e.g. Samsung Exynos 9611, kernel 4.14)
 
-**DirtyClone (DC) is the non-GKI path.** It needs no kernel module, no KMI
-match and no APEX layout: it patches `libbase.so` (system lib on non-APEX
-devices), gets init-domain execution and starts a root daemon. On the test
-SM-M215F (Android 11, kernel 4.14.113) the device has no
-`/apex/com.android.runtime/bin/crash_dump64`, no `/apex/.../libbase.so`,
-`CONFIG_KPROBES` and `CONFIG_TLS` are absent, and `tcp_available_ulp` is
-empty — so DF and DW are correctly disabled and `Auto` picks DC.
+Tested device: **Samsung SM-M215F (Galaxy M21), Exynos 9611, Android 11,
+kernel `4.14.113-21183318`, build `M215FXXU2BUG2`**, locked bootloader,
+SELinux Enforcing with Samsung's `CONFIG_ALWAYS_ENFORCE`.
 
-DF and DW remain GKI-oriented: they hard-code the APEX `crash_dump64` path,
-the `vendor_file`/`vendor_modprobe` chain and KMI-built `dfroot.ko`. GhostLock
-is profile-driven and can cover non-GKI kernels if an exact `uname -r` PRIV1
-profile is added under `app/src/main/assets/glprofiles/` (LSPrivilege ships
-boot.img/OTA profile extractors).
+- **DirtyClone (DC)** is the no-module non-GKI path. It patches `libbase.so`,
+  gets init-domain execution and starts a uid-0 root daemon
+  (`u:r:shell:s0`). It works on this device and is what `Auto` picks, because
+  it needs no kernel module, no KMI match and no APEX layout.
+- **DirtyFrag (DF)** now also works on this non-GKI kernel and **loads
+  KernelSU**. The DF engine resolves `/system/bin/crash_dump64` when the APEX
+  path is absent, uses the BUG2-matched `dfroot-nongki` 4.14 LKM
+  (`engines/df/lkm/nongki/dfroot.c`) and the bundled
+  `assets/nongki/4.14.113-21183318/kernelsu.ko`. Select **DF** and tap
+  **Launch Root** to get KernelSU (`su` in `u:r:shell:s0` under Enforcing).
+  This is a data-only path: it rewrites SELinux permission-hook function
+  pointers in `security_hook_heads` to a `mov w0,#0; ret` stub via the
+  `FIX_TEXT_POKE0` fixmap, keeps all label/transition hooks and redirects
+  `inode_post_setxattr` so KernelSU's `ksu_file` context is stored as
+  valid `shell_data_file`. It does not reboot and does not disable SELinux
+  globally; the module stays resident and the changes are per-boot.
+  The bundled prebuilt `kernelsu.ko` targets manager versionCode `32693`
+  (`samsung-v2.2-6-ge8e901bb`, debug cert size `0x2e8`) and verifies the
+  manager certificate.
+- **DW** remains GKI-only (`CONFIG_TLS` is absent on this device).
+- **GhostLock** is profile-driven and can cover non-GKI kernels if an exact
+  `uname -r` PRIV1 profile is added under `app/src/main/assets/glprofiles/`.
+
+The GKI path of DF still uses `/apex/.../crash_dump64`, a KMI-built
+`dfroot.ko` and the `ksud late-load` handoff of the selected manager's
+`libksud.so`. The non-GKI path stages `bootstrap`, `ksud`, `dwroot.conf` and
+`kernelsu.ko` into `/data/local/tmp` (after copying them out of the app data
+dir with init's keyrings, so fscrypt `/data/adb` lookups succeed) and lets
+the manager's `ksud late-load` load the module for KMI `android11-4.14`.
+Full notes and debugging history are in [`docs/NON_GKI.md`](docs/NON_GKI.md).
+
+Known limits of the non-GKI DF path:
+- Exact kernel/module build match required: `dfroot-nongki` and
+  `kernelsu.ko` are built against the `M215FXXU2BUG2` `Module.symvers`
+  (`module_layout` CRC `0x7626fb03`) and vermagic
+  `4.14.113-21183318`. Other builds need the module rebuilt against their
+  own headers.
+- The KernelSU manager must match the bundled module's version/cert
+  (`samsung-v2.2-6-ge8e901bb`, versionCode `32693`).
+- Every cold boot must be re-rooted: run DF once after boot to load
+  `dfroot` + `kernelsu`; `su` and KernelSU are gone after a reboot.
+- `su` runs as uid 0 in `u:r:shell:s0` and `getenforce` still reports
+  `Enforcing`. The module redirects SELinux permission hooks, so SELinux
+  checks are bypassed while it is loaded; normal Linux file ownership/mode
+  checks still apply. Sysfs tuning such as the M21 OC app expects this
+  DF+KernelSU boot rather than DirtyClone-only root (see below).
 
 ## How it works
 
@@ -66,12 +103,20 @@ directory and executed as its own process (not linked into the app):
 - **DF** (`libdfengine.so` + `libbootstrap.so`): the app creates an AES-CBC
   ESP-in-UDP transform with `IpSecManager` and passes the encap port, SPI and
   key to the engine. The engine performs the ESP page-cache writes, patches
-  `crash_dump64` with a `splicehelper`, writes `dfroot.ko` into a vendor
-  `.so`, hooks libc++'s `std::ostream::sentry`, triggers init to run
-  shellcode, transitions to `vendor_modprobe` and `insmod`s the module. The
-  module makes SELinux permissive and runs `bootstrap`, which reads
+  `crash_dump64` (`/apex/com.android.runtime/bin/crash_dump64` on GKI,
+  `/system/bin/crash_dump64` on the non-GKI port) with a `splicehelper`,
+  writes `dfroot.ko` into a vendor `.so`, hooks libc++'s
+  `std::ostream::sentry`, triggers init to run shellcode, transitions to
+  `vendor_modprobe` and `insmod`s the module. On GKI the module makes SELinux
+  permissive and runs `bootstrap`, which reads
   `/data/user_de/0/dw.root/dwroot.conf` and late-loads the selected SU
-  manager's `ksud`/`apd`.
+  manager's `ksud`/`apd`. On the non-GKI SM-M215F port the module instead
+  stays resident, redirects SELinux permission hooks data-only,
+  maps `inode_post_setxattr` (`ksu_file` → `shell_data_file`) so `/data/adb/ksud`
+  stays executable while `bprm_set_creds` remains active, copies the staged
+  files to `/data/local/tmp`, and runs `bootstrap` as a shell-SID UMH helper
+  with init's keyrings; `bootstrap` invokes the manager's `ksud late-load`
+  and relabels `/data/adb/ksud`.
 - **DW** (`libdwengine.so`): single self-contained binary from
   DirtyWrap-Android. Stage 0 overwrites the page cache of `/system/bin/iptables`
   via the kTLS `sk_msg_clone` cursor bug so netd re-execs a payload on
@@ -105,15 +150,28 @@ app/                 Android app (Java, minSdk 24, arm64-v8a)
     BootReceiver.java       optional start-at-boot (Auto)
   src/main/jniLibs/arm64-v8a/   built engines (see scripts/build_engines.sh)
   src/main/assets/glprofiles/   LSPrivilege PRIV1 profiles, named by uname -r
+  src/main/assets/nongki/4.14.113-21183318/kernelsu.ko  non-GKI KernelSU LKM
 engines/
   df/   DFRoot sources (exp.c, libcxx.S, splicehelper.c, bootstrap.c, lkm/) + ko/
+        lkm/nongki/dfroot.c   non-GKI 4.14 data-only SELinux hook-redirect LKM
   dw/   DirtyWrap-Android sources and prebuilt blobs (GPL-2.0)
   dc/   dirtyclone-cli sources (GPL-3.0), with Android 11 cave symbols added
   gl/   LSPrivilege prebuilt native engine + profiles (GPL-3.0)
+m21oc/                     standalone M21 OC app (bundles libdcengine.so)
 scripts/build_engines.sh   builds DF/DW/DC with NDK, installs GL binary + profiles
 scripts/fetch_gl.sh        re-downloads LSPrivilege release assets if needed
-docs/                      architecture and test notes
+docs/                      architecture and test notes (NON_GKI.md, TESTING.md)
 ```
+
+## Releases
+
+GitHub releases under
+[Zektopic/DWRoot](https://github.com/Zektopic/DWRoot/releases):
+
+- `v0.3-alpha` — DWRoot APK with non-GKI DirtyFrag + KernelSU support and the
+  M21 OC controls; latest APK at the time of writing.
+- `m21oc-v1.0` — standalone M21 OC APK.
+- `v0.2-alpha` — earlier multi-exploit build (superseded).
 
 ## Build
 
@@ -151,6 +209,23 @@ needed.
 4. For DirtyWrap and DirtyClone, use the command box at the bottom to run
    commands as root (DW: written to the engine's root shell stdin; DC: `-C -c`
    against the root daemon). For DF/GL, the selected SU manager provides `su`.
+5. **Non-GKI SM-M215F (BUG2)**: install the matching KernelSU manager
+   (`samsung-v2.2-6-ge8e901bb`, versionCode `32693`), pick **DF** (not
+   `Auto`, which prefers DirtyClone on this device) and tap **Launch Root**.
+   After `ksud late-load` completes, KernelSU shows Working and
+   `adb shell su -c 'id; getenforce'` returns uid 0 under `Enforcing`.
+   Root and the hook redirect are per-boot.
+
+### M21 OC app
+
+`m21oc/` is a small standalone Android app for the SM-M215F that toggles
+stock-max performance (CPU `performance` governor, Mali `dvfs_max_lock`
+1053000, MIF 2093000, fixed-performance mode, thermal override status 0,
+deviceidle disabled, low-power off) and restores defaults. Its sysfs writes
+need root and an enforcing-bypassed domain, so boot the device with DWRoot
+**DF + KernelSU** first; DirtyClone-only root (`u:r:shell:s0` with SELinux
+actively enforcing at boot) gets `Permission denied` on those sysfs files.
+See [`m21oc/README.md`](m21oc/README.md).
 
 Recovery is a reboot: page-cache patches, the module and SELinux state all
 reset. Do not run `setenforce 1` inside a DirtyWrap/DirtyClone root shell that
@@ -165,7 +240,18 @@ DWRoot is a combined distribution of separate programs:
   the embedded `ko/dfroot-*.ko` and `engines/df/lkm/dfroot.c` come from
   [HoneyWhiteCloud/DirtyWrap-Android](https://github.com/honeywhitecloud/dirtywrap-android)
   (GPL-2.0) because its module probes both `/data/local/tmp/dwroot` and
-  `/data/user_de/0/dw.root`.
+  `/data/user_de/0/dw.root`. The non-GKI 4.14 module source
+  `engines/df/lkm/nongki/dfroot.c` and its built
+  `ko/dfroot-nongki-4.14.113-21183318.ko` were written for DWRoot
+  (GPL-2.0) from DFRoot's module loader and the BUG2 kernel symbol data
+  described below.
+- `app/src/main/assets/nongki/4.14.113-21183318/kernelsu.ko` and the
+  matching `ksud`/manager path: GPL-2.0 KernelSU LKM built from the
+  [KernelSU](https://github.com/tiann/KernelSU) fork at
+  [Rikugan-LK/KernelSU](https://github.com/Rikugan-LK/KernelSU) branch
+  `android11-4.14-main`, with non-GKI 4.14 fixes (legacy direct syscall
+  wrappers, pre-4.17 SID fallback, BUG2 `Module.symvers`). The KernelSU
+  manager APK itself is not redistributed here.
 - `engines/dw/`: GPL-2.0, from
   [HoneyWhiteCloud/DirtyWrap-Android](https://github.com/honeywhitecloud/dirtywrap-android).
   Local change: staging directory patched to `/data/user_de/0/dw.root`.
@@ -182,8 +268,20 @@ Each engine is an independent executable invoked through `ProcessBuilder`;
 licenses and full corresponding sources live in their own `engines/*`
 directories.
 
-Vulnerability research credits: Juan Agustín Niccolini / @agusnicco
-(DirtyWrap), diabl0w (DFRoot), HoneyWhiteCloud (DirtyWrap-Android),
-flipphoneguy / vanshsantoshi (DirtyClone), LSPosed / LSPrivilege and its
-upstreams (GhostLock), and the `awesome-temporary-root` maintainers for the
-patch-floor references.
+Vulnerability research and upstream credits: Juan Agustín Niccolini /
+@agusnicco (DirtyWrap), diabl0w (DFRoot), HoneyWhiteCloud
+(DirtyWrap-Android), flipphoneguy / vanshsantoshi (DirtyClone), LSPosed /
+LSPrivilege and its upstreams (GhostLock), tiann and the KernelSU
+contributors (KernelSU, GPL-2.0), the Rikugan-LK KernelSU fork for the
+Android 11 / 4.14 non-GKI patches and prebuilt module, topser9's
+`kernel_samsung_Exynos9611` repository for the `M215FXXU2BUG2` kernel source
+and `Module.symvers` used to build the BUG2 modules, Samsung for the Exynos
+9611 / SM-M215F kernel and its published kernel sources, and the
+`awesome-temporary-root` maintainers for the patch-floor references.
+
+M21 OC credits: DirtyClone engine by flipphoneguy / vanshsantoshi
+(`engines/dc`, GPL-3.0), used from DWRoot; the M21 OC app itself was written
+for this project. Its stock-max targets (CPU `performance`, Mali
+`dvfs_max_lock` 1053000, MIF 2093000) come from the kernel's own
+`dvfs_table`/devfreq limits and do not raise voltages or exceed factory
+clock ceilings.

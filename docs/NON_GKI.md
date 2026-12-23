@@ -1,11 +1,20 @@
 # Non-GKI path (Samsung Exynos 9611 / SM-M215F, kernel 4.14.113)
 
+> **Status note (2026-12-24):** the sections between here and
+> [Final working KernelSU path](#final-working-kernel-su-path-2026-12-24-verified-on-sm-m215f-bug2)
+> are chronological investigation notes and contain superseded conclusions
+> (e.g. "DF disabled", "SELinux permissive", "open steps"). The authoritative
+> end state is the final section: **DirtyFrag + non-GKI KernelSU works on
+> BUG2** via data-only SELinux permission-hook redirection, and `Auto` still
+> prefers DirtyClone because it needs no module.
+
 ## What already works
 
 DirtyClone (DC) needs no kernel module or KMI and gives a uid-0 root shell in
 `u:r:shell:s0` under SELinux Enforcing. See `TESTING.md` for the verified
 device output. The preflight/selector disables DF/DW/GL on this device and
-`Auto` chooses DC.
+`Auto` chooses DC. DirtyFrag is selectable manually and now also loads
+KernelSU on this device.
 
 ## KernelSU on this non-GKI kernel
 
