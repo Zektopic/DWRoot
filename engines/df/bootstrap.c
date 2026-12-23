@@ -9,8 +9,10 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #define BLKROSET    0x125d
@@ -36,6 +38,7 @@ struct config {
     int  disable_modules;
     int  allow_shell;
     int  set_ro;
+    int  skip_ksu;
 };
 
 static void defaults(struct config *c) {
@@ -46,6 +49,7 @@ static void defaults(struct config *c) {
     c->disable_modules = 0;
     c->allow_shell = 1;
     c->set_ro = 0;
+    c->skip_ksu = 0;
 }
 
 static void detect_kmi(char *out, size_t outsz) {
@@ -89,6 +93,8 @@ static int read_config(struct config *c) {
             c->allow_shell = !strcmp(val, "1");
         else if (!strcmp(key, "set_ro"))
             c->set_ro = !strcmp(val, "1");
+        else if (!strcmp(key, "skip_ksu"))
+            c->skip_ksu = !strcmp(val, "1");
         else if (!strcmp(key, "run_id"))
             snprintf(c->run_id, sizeof(c->run_id), "%s", val);
     }
@@ -300,6 +306,7 @@ static void critical_failure(const struct config *cfg, const char *msg)
 int main(void)
 {
     static const char *const candidates[] = {
+        "/data/local/tmp",
         "/data/local/tmp/dwroot",
         "/data/user_de/0/dw.root",
     };
@@ -321,6 +328,7 @@ int main(void)
     touch("/dev/dfm2");
     if (adopt_zygote_env())
         touch("/dev/dfmw0");
+
 
     touch("/dev/dfm3");
     if (cfg.set_ro && set_partitions_ro())
@@ -353,12 +361,31 @@ int main(void)
     late_load_argv[i] = NULL;
 
     int ll_rc = -1;
-    if (access(stage_path("ksud"), X_OK) == 0) {
+    if (cfg.skip_ksu) {
+        blog("bootstrap: LSM-only mode: skipping KernelSU late-load");
+    } else if (access(stage_path("ksud"), X_OK) == 0) {
         ll_rc = run_ctx(NULL, late_load_argv);
     } else {
         blog("bootstrap: ksud missing, skip late-load");
     }
+    if (cfg.skip_ksu)
+        ll_rc = 0;
     if (ll_rc == 0) {
+        /* ksud late-load daemonizes: the CLI parent exits before the daemon
+         * finishes install/restorecon.  Wait for it to finish, then relabel
+         * ksud. Legacy 4.14 SELinux has no ksu_file type, so the label ksud
+         * writes is left unmapped/unlabeled; shell_data_file is executable
+         * from the shell domain (needed for su and the manager). */
+        static const char sdf_con[] = "u:object_r:shell_data_file:s0";
+        usleep(300000);
+        for (int i = 0; i < 200 && late_load_running(); i++)
+            usleep(50000);
+        usleep(200000);
+        if (setxattr("/data/adb/ksud", "security.selinux",
+                     sdf_con, sizeof(sdf_con) - 1, 0) != 0)
+            blog("bootstrap: relabel /data/adb/ksud failed");
+        else
+            blog("bootstrap: relabeled /data/adb/ksud shell_data_file");
         touch("/dev/dfm6");
         char ksu_done[64];
         snprintf(ksu_done, sizeof(ksu_done), "/dev/dwksu%s", cfg.run_id);

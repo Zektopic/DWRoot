@@ -1,17 +1,17 @@
 .gradle/
-build/
-app/build/
+/build/
+/app/build/
 app/.cxx/
 local.properties
 signing.properties
 keystore.jks
 engines/dc/build/
 engines/dc/out/
-engines/dw/build/
 engines/df/splicehelper
 *.log
 *.iml
 .idea/
 
 /out/
+out/
 m21oc/out/
