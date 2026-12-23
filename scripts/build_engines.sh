@@ -40,13 +40,14 @@ ls -l "$OUT/libdwengine.so"
 
 echo "== [3/4] DirtyClone engine (engines/dc, GPL-3.0, from dirtyclone-cli) =="
 cd "$ROOT/engines/dc"
-: "${ANDROID_JAR:=$HOME/android-sdk/platforms/android-35/android.jar}"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+: "${ANDROID_JAR:=$SDK/platforms/android-35/android.jar}"
 if [ ! -f "$ANDROID_JAR" ]; then
   # fall back to any installed platform
-  ANDROID_JAR="$(ls "$HOME"/android-sdk/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1 || true)"
+  ANDROID_JAR="$(ls "$SDK"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1 || true)"
 fi
 [ -f "$ANDROID_JAR" ] || { echo "error: android.jar not found (set ANDROID_JAR)" >&2; exit 1; }
-D8="${D8:-$(ls "$HOME"/android-sdk/build-tools/*/d8 2>/dev/null | sort -V | tail -1 || true)}"
+D8="${D8:-$(ls "$SDK"/build-tools/*/d8 2>/dev/null | sort -V | tail -1 || true)}"
 [ -x "$D8" ] || { echo "error: d8 not found (set D8)" >&2; exit 1; }
 export ANDROID_NDK_HOME="$NDK" ANDROID_JAR D8
 export JAVA_HOME="${JAVA_HOME:-$HOME/jdk}"
