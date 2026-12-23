@@ -75,10 +75,20 @@ final class DirtyFragEngine {
                 for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
             }
             ksuDst.setReadable(true, false);
-            // Best-effort: stage the manager's ksud so bootstrap can run
-            // `ksud install` once the module is loaded.
-            ExploitRunner.stageRootManagerBinary(ctx, su);
-            reporter.report("DirtyFrag: non-GKI mode (" + release + "); bootstrap will insmod staged kernelsu.ko\n");
+            SharedPreferences p0 = ctx.getSharedPreferences(ExploitRunner.PREFS_NAME, Context.MODE_PRIVATE);
+            boolean skipKsu = p0.getBoolean("skip_ksu", false);
+            if (skipKsu) {
+                // LSM-only mode: keep SELinux permission hooks unlinked, do not
+                // load KernelSU (avoids its init-death panic on this kernel).
+                File ksud = new File(dataDir, "ksud");
+                if (ksud.exists()) ksud.delete();
+                reporter.report("DirtyFrag: non-GKI LSM-only mode (skip KernelSU); SELinux checks will be unlinked\n");
+            } else {
+                // Best-effort: stage the manager's ksud so bootstrap can run
+                // `ksud install` once the module is loaded.
+                ExploitRunner.stageRootManagerBinary(ctx, su);
+                reporter.report("DirtyFrag: non-GKI mode (" + release + "); bootstrap will run ksud late-load\n");
+            }
         } else {
             String stagedKsud = ExploitRunner.stageRootManagerBinary(ctx, su);
             if (stagedKsud == null) {
@@ -89,7 +99,8 @@ final class DirtyFragEngine {
         SharedPreferences prefs = ctx.getSharedPreferences(ExploitRunner.PREFS_NAME, Context.MODE_PRIVATE);
         ExploitRunner.writeRootConfig(ctx, su,
                 prefs.getBoolean(ExploitRunner.PREF_SOFT_REBOOT, false),
-                prefs.getBoolean("disable_modules", false));
+                prefs.getBoolean("disable_modules", false),
+                nonGki && prefs.getBoolean("skip_ksu", false));
 
         IpSecManager ipsec = (IpSecManager) ctx.getSystemService(Context.IPSEC_SERVICE);
         if (ipsec == null) throw new IllegalStateException("IpSecManager unavailable");

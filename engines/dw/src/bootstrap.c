@@ -37,6 +37,7 @@ struct config {
     int  disable_modules;
     int  allow_shell;
     int  set_ro;
+    int  skip_ksu;
 };
 
 static void defaults(struct config *c) {
@@ -47,6 +48,7 @@ static void defaults(struct config *c) {
     c->disable_modules = 0;
     c->allow_shell = 1;
     c->set_ro = 0;
+    c->skip_ksu = 0;
 }
 
 static void detect_kmi(char *out, size_t outsz) {
@@ -90,6 +92,8 @@ static int read_config(struct config *c) {
             c->allow_shell = !strcmp(val, "1");
         else if (!strcmp(key, "set_ro"))
             c->set_ro = !strcmp(val, "1");
+        else if (!strcmp(key, "skip_ksu"))
+            c->skip_ksu = !strcmp(val, "1");
         else if (!strcmp(key, "run_id"))
             snprintf(c->run_id, sizeof(c->run_id), "%s", val);
     }
@@ -355,11 +359,15 @@ int main(void)
     late_load_argv[i] = NULL;
 
     int ll_rc = -1;
-    if (access(stage_path("ksud"), X_OK) == 0) {
+    if (cfg.skip_ksu) {
+        blog("bootstrap: LSM-only mode: skipping KernelSU late-load");
+    } else if (access(stage_path("ksud"), X_OK) == 0) {
         ll_rc = run_ctx(NULL, late_load_argv);
     } else {
         blog("bootstrap: ksud missing, skip late-load");
     }
+    if (cfg.skip_ksu)
+        ll_rc = 0;
     if (ll_rc == 0) {
         touch("/dev/dfm6");
         char ksu_done[64];
