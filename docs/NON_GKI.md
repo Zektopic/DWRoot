@@ -166,3 +166,37 @@ Kernel log from init (`klogctl(READ_ALL)` dumped by init-domain shellcode):
   - `app/src/main/assets/nongki/4.14.113-21183318/kernelsu.ko` (3379320 B,
     KSU_VERSION 32693, debug manager cert 0x2e8/fbe4bf..., 134 undef + 135
     CRCs, no COMMON)
+
+## Samsung CONFIG_ALWAYS_ENFORCE (why selinux_enforcing = 0 is not enough)
+
+`security/selinux/Makefile` defines `CONFIG_ALWAYS_ENFORCE=true` as a ccflag
+(not a Kconfig symbol, so it is absent from `/proc/config.gz`) for user/ship
+builds with `SEC_BUILD_OPTION_SELINUX_ENFORCE=true`. In `avc.c:avc_denied()`:
+
+```c
+#ifdef CONFIG_ALWAYS_ENFORCE
+    if (!(avd->flags & AVD_FLAGS_PERMISSIVE))
+#else
+    if (selinux_enforcing && !(avd->flags & AVD_FLAGS_PERMISSIVE))
+#endif
+        return -EACCES;
+```
+
+So writing `selinux_enforcing = 0` only changes what `getenforce`/selinuxfs
+displays; AVC enforcement ignores it. Denials stop only when a type is marked
+permissive in `policydb.permissive_map` (`avd->flags`), or the AVC deny path is
+bypassed. DFRoot peer confirmed AVC denials still report `permissive=0` after
+`selinux_enforcing = 0` + patched `avc_*` entries.
+
+Other findings from DFRoot peer's instrumented runs (same boot):
+- `dfroot.ko` loaded fine from the `libarcsoft_super_night_raw.so` carrier.
+- Text patches to `avc_has_perm_noaudit`/`avc_has_perm`/`flags`/`extended` were
+  confirmed by before/after readback in one run, yet a later run read the
+  original prologues again (same boot) — text patch persistence/icache or a
+  runtime protector needs checking.
+- `panic_on_warn` appears set: a concurrent `WARN_ONCE` in
+  `do_mount -> get_fs_type` during a `stop_machine_cpuslocked` window caused a
+  panic/reboot. Batch all instruction patches into a single
+  `aarch64_insn_patch_text` call, or patch a single conditional branch / use a
+  data-only bypass (e.g. `avc_denied` entry, or permissive_map) to avoid
+  long stop_machine windows.
