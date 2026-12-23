@@ -227,3 +227,22 @@ Other findings from DFRoot peer's instrumented runs (same boot):
   embeds `android11-4.14_kernelsu.ko` and detects non-GKI KMI from
   build.prop/`ro.build.version.release`, and ksud must be the loader process
   for the late-load ksu fd handoff.
+
+## Init death after KernelSU load (offline analysis)
+
+- Pstore stack from the 10:43 run: `panic <- do_group_exit <- get_signal <-
+  do_notify_resume` on pid 1 while `crash_dump64` is running (a task comm
+  "init" in ptrace_stop). PID 1 took a fatal coredump signal (likely SIGSEGV)
+  in userspace 1-3 s after KernelSU initialized.
+- 4.14 arm64 `sys_call_table` entries are direct-argument `sys_*` functions
+  (`arch/arm64/kernel/sys.c`), so KernelSU's 6-argument legacy wrappers and
+  `ksu_syscall_table_call` are ABI-correct. KernelSU's `ksu_sys_read`/`fstat`
+  wrappers are excluded under `KSU_LEGACY_DIRECT_SYSCALL_HOOKS`.
+- Suspects: a missing SELinux hook that init/libselinux depends on
+  (`bprm_set_creds` exec transitions were unlinked too), a bug in a legacy
+  syscall wrapper/sucompat path touching init's `faccessat`/`newfstatat`/
+  `execve`, or a kernel oops in syscall context delivering SIGSEGV to init.
+- Isolation test planned: rebuild `kernelsu.ko` with
+  `ksu_install_legacy_syscall_hooks()` disabled (or sucompat off) to see if
+  init survives; and/or keep `bprm_set_creds` while dropping only bitmap
+  permission hooks.
