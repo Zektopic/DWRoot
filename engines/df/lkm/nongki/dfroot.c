@@ -61,6 +61,8 @@ typedef ssize_t (*kernel_write_t)(struct file *, const void *, size_t, loff_t *)
 typedef int (*ctx_to_sid_t)(const char *, u32, u32 *, gfp_t);
 typedef struct task_struct *(*find_task_t)(pid_t);
 typedef int (*ctx_force_t)(const char *, u32, u32 *);
+typedef int (*setxattr_noperm_t)(struct dentry *, const char *, const void *,
+                                 size_t, int);
 
 /* SELinux inode security blob (security/selinux/include/objsec.h, 4.14). */
 struct dfroot_isec {
@@ -98,6 +100,9 @@ struct dfroot_tsec {
 static u32 g_shell_sid;
 static u32 g_sdf_sid;
 static ctx_force_t g_ctx_force;
+static setxattr_noperm_t g_vfs_setxattr_noperm;
+static int g_fixing_xattr;
+static const char g_sdf_con[] = "u:object_r:shell_data_file:s0";
 
 /* Legacy 4.14 policy has no ksu_file type; ksud's lsetfilecon(KSU_CON) would
  * leave /data/adb/ksud unlabeled, which shell cannot execute under the real
@@ -111,9 +116,9 @@ static void __nocfi dfroot_post_setxattr(struct dentry *dentry, const char *name
     struct dfroot_isec *isec;
     struct inode *inode;
     u32 newsid = 0;
+    int is_ksu_file = 0;
     size_t i;
 
-    (void)flags;
     if (!name || !value)
         return;
     for (i = 0; i < sizeof(selinux_xattr) - 1; i++)
@@ -123,8 +128,10 @@ static void __nocfi dfroot_post_setxattr(struct dentry *dentry, const char *name
         for (i = 0; i < sizeof(ksu_file_con) - 1; i++)
             if (((const char *)value)[i] != ksu_file_con[i])
                 break;
-        if (i == sizeof(ksu_file_con) - 1)
+        if (i == sizeof(ksu_file_con) - 1) {
             newsid = g_sdf_sid;
+            is_ksu_file = 1;
+        }
     }
     if (!newsid) {
         if (!g_ctx_force || g_ctx_force(value, (u32)size, &newsid))
@@ -138,6 +145,14 @@ static void __nocfi dfroot_post_setxattr(struct dentry *dentry, const char *name
     isec = (struct dfroot_isec *)inode->i_security;
     isec->sid = newsid;
     isec->initialized = 1; /* LABEL_INITIALIZED */
+
+    /* The on-disk xattr still holds the invalid ksu_file context; rewrite it
+     * to shell_data_file so an inode label reload does not revert to unlabeled. */
+    if (is_ksu_file && !g_fixing_xattr && g_vfs_setxattr_noperm) {
+        g_fixing_xattr = 1;
+        g_vfs_setxattr_noperm(dentry, name, g_sdf_con, sizeof(g_sdf_con) - 1, 0);
+        g_fixing_xattr = 0;
+    }
 }
 
 static struct key *g_init_session_keyring;
@@ -408,11 +423,12 @@ static int __nocfi __init dfroot_init(void)
     /* Resolve the shell SID before replacing hooks. */
     ctx_to_sid = (ctx_to_sid_t) kallsyms_lookup_name("security_context_to_sid");
     if (ctx_to_sid) {
-        static const char shell_data_ctx[] = "u:object_r:shell_data_file:s0";
         ctx_to_sid(shell_ctx, sizeof(shell_ctx) - 1, &shell_sid, GFP_KERNEL);
-        ctx_to_sid(shell_data_ctx, sizeof(shell_data_ctx) - 1, &g_sdf_sid, GFP_KERNEL);
+        ctx_to_sid(g_sdf_con, sizeof(g_sdf_con) - 1, &g_sdf_sid, GFP_KERNEL);
     }
     g_ctx_force = (ctx_force_t) kallsyms_lookup_name("security_context_to_sid_force");
+    g_vfs_setxattr_noperm =
+        (setxattr_noperm_t) kallsyms_lookup_name("__vfs_setxattr_noperm");
     pr_info("dfroot: shell sid=%u shell_data_file sid=%u force=%px\n",
             shell_sid, g_sdf_sid, g_ctx_force);
 
