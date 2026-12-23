@@ -29,25 +29,6 @@ static const char *stage_path(const char *name)
     return buf;
 }
 
-#ifndef __NR_finit_module
-#define __NR_finit_module 273
-#endif
-
-/* Non-GKI KernelSU hand-off: load the staged kernelsu.ko directly instead of
- * ksud late-load (which only knows GKI KMIs). Runs after dfroot.ko has set
- * SELinux permissive. */
-static int load_staged_module(const char *name)
-{
-    const char *p = stage_path(name);
-    int fd = open(p, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    long rc = syscall(__NR_finit_module, fd, "allow_shell=1", 0);
-    int err = errno;
-    close(fd);
-    if (rc != 0 && err == EEXIST) return 0;
-    return rc == 0 ? 0 : -1;
-}
-
 struct config {
     char su_manager[128]; // e.g. com.sukisu.nova
     char kmi[32];         // e.g. android15-6.6
@@ -342,29 +323,6 @@ int main(void)
     if (adopt_zygote_env())
         touch("/dev/dfmw0");
 
-    if (access(stage_path("kernelsu.ko"), R_OK) == 0) {
-        touch("/dev/dfm5");
-        blog("bootstrap: non-GKI kernelsu.ko insmod starting");
-        int mrc = load_staged_module("kernelsu.ko");
-        char done[64];
-        snprintf(done, sizeof(done), "/dev/dwdone%s", cfg.run_id);
-        if (mrc == 0) {
-            blog("bootstrap: kernelsu.ko loaded");
-            if (access(stage_path("ksud"), X_OK) == 0) {
-                char *ia[] = { (char *) stage_path("ksud"), "install", NULL };
-                int irc = run_ctx(NULL, ia);
-                blog(irc == 0 ? "bootstrap: ksud install OK"
-                              : "bootstrap: ksud install FAILED");
-            }
-            touch("/dev/dfm6");
-            touch(done);
-            return 0;
-        }
-        blog("bootstrap: kernelsu.ko load FAILED");
-        touch("/dev/dfme2");
-        touch(done);
-        return 1;
-    }
 
     touch("/dev/dfm3");
     if (cfg.set_ro && set_partitions_ro())

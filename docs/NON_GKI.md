@@ -200,3 +200,30 @@ Other findings from DFRoot peer's instrumented runs (same boot):
   `aarch64_insn_patch_text` call, or patch a single conditional branch / use a
   data-only bypass (e.g. `avc_denied` entry, or permissive_map) to avoid
   long stop_machine windows.
+
+## Working SELinux bypass (data-only LSM hook unlink) and KernelSU progress
+
+- CONFIG_ALWAYS_ENFORCE (ccflag) also defines `AVD_FLAGS_PERMISSIVE` as 0, so
+  permissive domains/policy bits are no-ops too. Text patches to `avc_*`
+  reverting unpredictably make them unreliable.
+- Working approach in `engines/df/lkm/nongki/dfroot.c`: walk
+  `security_hook_heads` (in `__ro_after_init`) and unlink SELinux's
+  permission-enforcing hooks, keeping the alloc/free/copy/context/query hooks
+  needed by cred blobs and KernelSU. Pointer stores go through the
+  `FIX_TEXT_POKE0` fixmap alias with __virt_to_phys replicated from kallsyms
+  `memstart_addr`/`kimage_voffset` (module `__pa` would pull unexported
+  symbols). `panic_notifier_list` is cleared so Samsung's debug-snapshot dump
+  does not overwrite the panic banner.
+- Result on SM-M215F (DFRoot session, 10:4x): `security_syslog=0`, UMH exec=0,
+  `/dev/dfm0,1,2,3,5,6` markers (ksud SUCCESS), `kernelsu.ko` loaded
+  ("welcome to KernelSU version 32693"), manager found/crowned uid 10472.
+- Remaining blocker: ~1-3s after KernelSU loads, init (pid 1) dies via
+  `get_signal -> do_group_exit -> panic("Attempted to kill init task group!")`.
+  KSU-side fixes (legacy syscall wrapper recursion using saved original
+  sys_call_table entries; <4.17 SID fallback to `u:r:shell:s0` for missing
+  `u:r:ksu:s0`/`ksu_file`) were rebuilt into the kernelsu.ko used here.
+- DWRoot bootstrap now calls the staged manager `ksud late-load` (matching
+  DFRoot) instead of calling finit_module directly: the manager's libksud.so
+  embeds `android11-4.14_kernelsu.ko` and detects non-GKI KMI from
+  build.prop/`ro.build.version.release`, and ksud must be the loader process
+  for the late-load ksu fd handoff.
