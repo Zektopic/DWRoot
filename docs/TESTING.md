@@ -70,19 +70,33 @@
    `DC_SA_SENDER` to `libdcengine.so`, whose `sa_start()` then skips the
    app_process broker.
 
-### App test
+### App test (verified on device)
 
-- `scripts/build_apk.sh` (aapt2 + javac + d8 + zipalign + apksigner, no Gradle)
-  builds a 16 MB APK containing `libdfengine.so`, `libbootstrap.so`,
-  `libdwengine.so`, `libdcengine.so`, `libglengine.so` and the 88 GhostLock
-  profiles.
-- Installed on the SM-M215F. The preflight panel and selector were verified
-  through a `uiautomator` dump (text above), including `DC DirtyClone [READY]`.
-- End-to-end `Launch Root` from the UI requires the device to be unlocked; the
-  phone was on its pattern/fingerprint lock screen during the automated test,
-  so UI invocation of the DirtyClone path is left for the next interactive
-  run. The headless pieces (`fmt::v6` cave resolution, no-broker SA options,
-  engine build, APK packaging) are verified independently.
+- Installed the full 16 MB APK (all engines packaged). After the device was
+  unlocked, **Auto** selected **DirtyClone** and the exploit completed with
+  `rc=0`.
+- Verified root from the app and independently over ADB by running the
+  shipped engine against the init-installed daemon:
+
+  ```
+  $ adb push libdcengine.so /data/local/tmp/dcengine
+  $ adb shell /data/local/tmp/dcengine -C -c 'id; cat /sys/fs/selinux/enforce; uname -a'
+  uid=0(root) gid=0(root) groups=0(root),1015(sdcard_rw),2000(shell),3009(readproc),9997(everybody) context=u:r:shell:s0
+  1
+  Linux localhost 4.14.113-21183318 #1 SMP PREEMPT Mon Jul 26 14:19:54 KST 2021 aarch64
+  ```
+
+  A root-only write to `/data/local/tmp/dwroot-proof` via the same channel
+  also succeeded.
+- **SELinux stayed Enforcing** (`/sys/fs/selinux/enforce` = `1`,
+  `getenforce` = `Enforcing`) even with the Permissive checkbox enabled
+  (`-z`). DirtyClone's optional enforce write does not take effect on this
+  Samsung kernel; the root shell is uid 0 in `u:r:shell:s0` under Enforcing.
+- Preflight SELinux display fixed: `android.os.SELinux.isSELinuxEnforced()`
+  returns `false` from the app sandbox when the policy denies reading
+  `/sys/fs/selinux/enforce`, which misreported "Permissive" on this device.
+  The app now shows the raw file value or `unknown (sandbox cannot read
+  enforce)`.
 
 ## GhostLock engine smoke test
 
