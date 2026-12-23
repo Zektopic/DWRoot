@@ -119,3 +119,32 @@ box (`~/m21root`) a matching kernel tree and modules were prepared earlier:
     undefined symbols are `__stack_chk_guard`, `__stack_chk_fail`, `memcpy`,
     `printk`, `kallsyms_lookup_name` (all vmlinux exports), CRCs match, relocs
     supported, vermagic exact.
+
+## Confirmed root cause (DFRoot peer kernel-log dump)
+
+Kernel log from init (`klogctl(READ_ALL)` dumped by init-domain shellcode):
+
+```
+<4>[21484.106042] [1: insmod:19197] dfroot: disagrees about version of symbol module_layout
+```
+
+- `init -> vendor_modprobe -> execve(/vendor/bin/insmod)` all succeed; the
+  kernel module loader rejects the module at `check_modstruct_version` because
+  `module_layout`'s CRC in the module's `__versions` does not match the
+  running kernel.
+- The existing build tree `~/m21root/kern-src/Kernel` is
+  `M215FXXU2BUH6` (one month newer than the device's `M215FXXU2BUG2`,
+  kernel 4.14.113-21183318). Kernel `.config` matches the device exactly, so
+  the mismatch comes from source differences between BUG2 and BUH6 in
+  `struct module` / related headers (genksyms is compiler-independent).
+- Fix: build `dfroot.ko` and `kernelsu.ko` against `M215FXXU2BUG2` kernel
+  headers/Module.symvers (source: topser9/kernel_samsung_Exynos9611, root import
+  commit labelled M215FXXU2BUG2), or patch the `__versions` CRC values once the
+  BUG2 CRCs are known.
+- Kernel-log exfil trick (useful for non-GKI debugging): init shellcode can
+  `klogctl(3, buf, 262144)` into a `/dev/<name>` file and then
+  `setxattr("/dev/<name>", "security.selinux", "u:object_r:shell_data_file:s0\0", len, 0)`
+  so `adb shell` can read it. Files created by init in `/dev` are not readable
+  by shell even with mode 0666 (SELinux `device:file`), and
+  `vendor_modprobe` has no file write permissions at all (so redirecting
+  insmod stderr to a file does not work).
