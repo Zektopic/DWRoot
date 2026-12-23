@@ -261,3 +261,48 @@ Other findings from DFRoot peer's instrumented runs (same boot):
 - Because the init death follows KernelSU loading, the user asked to root via
   DirtyClone (no kernel module / no reboot) instead; DWRoot Auto picks
   DirtyClone on this device.
+
+## Final working KernelSU path (2026-12-24, verified on SM-M215F BUG2)
+
+Hooks-unlink and AVC text patching were both abandoned: unlinking SELinux hooks
+removes label/transition state (breaking property service and killing
+system_server via the 100 s SoBugArm watchdog), while text patches are not
+visible to other CPUs/processes on this big.LITTLE kernel.
+
+The working `engines/df/lkm/nongki/dfroot.c` is data-only and keeps the module
+resident:
+
+1. Walk the live `security_hook_heads` lists and rewrite the function pointer of
+   every pure SELinux permission hook to a module `mov w0,#0; ret` stub via
+   `FIX_TEXT_POKE0` + `__virt_to_phys` (`memstart_addr`/`kimage_voffset`). The
+   hook nodes stay linked and all state-maintaining hooks are preserved
+   (cred/inode/file/sb/socket/ipc labels, `bprm_set_creds` transitions,
+   `socket_post_create`, `socket_accept`, `unix_stream_connect`, `sock_graft`,
+   peer-context queries, etc.). 105 hooks are redirected in the working build.
+2. `inode_post_setxattr` is replaced by a module hook that maps KernelSU's
+   nonexistent `u:object_r:ksu_file:s0` context to `u:object_r:shell_data_file:s0`
+   (valid on the stock policy) so `/data/adb/ksud` stays executable from the
+   shell domain under the real `bprm_set_creds` checks.
+3. The UMH helper is started with the shell SID (`security_context_to_sid`) and
+   inherits init's keyrings (`find_task_by_vpid(1)` + `refcount_inc_not_zero`)
+   so fscrypt lookups such as `/data/adb` succeed (otherwise `ksud install`
+   fails with ENOKEY).
+4. Bootstrap app data (`bootstrap`, `ksud`, `dwroot.conf`) is copied by the
+   module to `/data/local/tmp` with mode 0755, and `bootstrap.c` now probes
+   `/data/local/tmp` first.  Bootstrap runs the manager's `ksud late-load`
+   (which loads `kernelsu.ko` for KMI `android11-4.14`), waits for the
+   daemonized late-load to finish, and relabels `/data/adb/ksud` to
+   `shell_data_file` as an extra safeguard.
+
+Verified on a fresh boot (M215FXXU2BUG2, 4.14.113-21183318, Enforcing):
+`dfroot` and `kernelsu` both Live, `ksud late-load` reaches "kernelsu.ko loaded
+successfully", Manager is crowned uid 10472 and gets the ksu fd, KernelSU
+Manager shows "Working [Jailbreak mode]" with version 32693-5, and
+`adb shell su -c 'id; getenforce; uname -r'` prints
+`uid=0(root) ... context=u:r:shell:s0`, `Enforcing`, `4.14.113-21183318`.
+system_server stays healthy and no watchdog reboot occurs.
+
+Other fixes in this branch: the `libc++` one-shot mutex is `/dev/dfg3`
+(`/dev/df`, `/dev/df2`, `/dev/df3` are Samsung nodes); `exp.c` verifies the
+embedded module against the zero-padded buffer actually written; DF bootstrap
+uses `/data/local/tmp` staging so the shell-domain UMH helper can execute it.

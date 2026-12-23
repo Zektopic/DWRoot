@@ -12,6 +12,7 @@
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #define BLKROSET    0x125d
@@ -305,6 +306,7 @@ static void critical_failure(const struct config *cfg, const char *msg)
 int main(void)
 {
     static const char *const candidates[] = {
+        "/data/local/tmp",
         "/data/local/tmp/dwroot",
         "/data/user_de/0/dw.root",
     };
@@ -369,6 +371,21 @@ int main(void)
     if (cfg.skip_ksu)
         ll_rc = 0;
     if (ll_rc == 0) {
+        /* ksud late-load daemonizes: the CLI parent exits before the daemon
+         * finishes install/restorecon.  Wait for it to finish, then relabel
+         * ksud. Legacy 4.14 SELinux has no ksu_file type, so the label ksud
+         * writes is left unmapped/unlabeled; shell_data_file is executable
+         * from the shell domain (needed for su and the manager). */
+        static const char sdf_con[] = "u:object_r:shell_data_file:s0";
+        usleep(300000);
+        for (int i = 0; i < 200 && late_load_running(); i++)
+            usleep(50000);
+        usleep(200000);
+        if (setxattr("/data/adb/ksud", "security.selinux",
+                     sdf_con, sizeof(sdf_con) - 1, 0) != 0)
+            blog("bootstrap: relabel /data/adb/ksud failed");
+        else
+            blog("bootstrap: relabeled /data/adb/ksud shell_data_file");
         touch("/dev/dfm6");
         char ksu_done[64];
         snprintf(ksu_done, sizeof(ksu_done), "/dev/dwksu%s", cfg.run_id);
