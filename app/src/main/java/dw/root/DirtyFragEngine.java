@@ -75,6 +75,9 @@ final class DirtyFragEngine {
                 for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
             }
             ksuDst.setReadable(true, false);
+            // Best-effort: stage the manager's ksud so bootstrap can run
+            // `ksud install` once the module is loaded.
+            ExploitRunner.stageRootManagerBinary(ctx, su);
             reporter.report("DirtyFrag: non-GKI mode (" + release + "); bootstrap will insmod staged kernelsu.ko\n");
         } else {
             String stagedKsud = ExploitRunner.stageRootManagerBinary(ctx, su);

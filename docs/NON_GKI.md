@@ -56,6 +56,8 @@ box (`~/m21root`) a matching kernel tree and modules were prepared earlier:
   - If `kernelsu.ko` is staged next to `dwroot.conf`, it is loaded with
     `finit_module(..., "allow_shell=1", 0)` instead of the GKI-only
     `ksud late-load`; success touches `/dev/dfm6`, failure `/dev/dfme2`.
+  - The manager's `libksud.so` is staged as `ksud`; after a successful load
+    bootstrap runs `ksud install` (userspace component + `/data/adb/ksu`).
 - **App**
   - Assets: `assets/nongki/<uname -r>/kernelsu.ko`; DF preflight enables the
     non-GKI port when the asset and `/system/bin/crash_dump64` +

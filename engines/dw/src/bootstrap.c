@@ -350,6 +350,12 @@ int main(void)
         snprintf(done, sizeof(done), "/dev/dwdone%s", cfg.run_id);
         if (mrc == 0) {
             blog("bootstrap: kernelsu.ko loaded");
+            if (access(stage_path("ksud"), X_OK) == 0) {
+                char *ia[] = { (char *) stage_path("ksud"), "install", NULL };
+                int irc = run_ctx(NULL, ia);
+                blog(irc == 0 ? "bootstrap: ksud install OK"
+                              : "bootstrap: ksud install FAILED");
+            }
             touch("/dev/dfm6");
             touch(done);
             return 0;
