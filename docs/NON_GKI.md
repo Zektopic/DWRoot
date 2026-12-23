@@ -246,3 +246,18 @@ Other findings from DFRoot peer's instrumented runs (same boot):
   `ksu_install_legacy_syscall_hooks()` disabled (or sucompat off) to see if
   init survives; and/or keep `bprm_set_creds` while dropping only bitmap
   permission hooks.
+
+## DWRoot 19:25 hardware run (LSM-unlink dfroot.ko + ksud late-load)
+
+- Vendor carrier `libarcsoft_super_night_raw.so`: `dfroot.ko (11552 bytes)`
+  patched and verified by readback (`verify[0] OK`, `verify[5776] OK`,
+  `verify[11536] OK`); no more "Module len truncated".
+- Shellcode hook ran; markers `/dev/dfm0..dfm6` all appeared:
+  `bootstrap: loading app preferences file`, `cloning zygote env`,
+  `setting partitions ro`, `starting SU daemon`, `ksud start: SUCCESS`.
+- Engine restored libc++.so and reported `DirtyFrag - CVE-2026-43284
+  finished rc=0`, then the phone rebooted (same init-death panic as the DFRoot
+  session's run). This confirms the whole non-GKI chain up to KernelSU load.
+- Because the init death follows KernelSU loading, the user asked to root via
+  DirtyClone (no kernel module / no reboot) instead; DWRoot Auto picks
+  DirtyClone on this device.
