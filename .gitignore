@@ -12,3 +12,4 @@ engines/df/splicehelper
 *.log
 *.iml
 .idea/
+out/
