@@ -148,3 +148,21 @@ Kernel log from init (`klogctl(READ_ALL)` dumped by init-domain shellcode):
   by shell even with mode 0666 (SELinux `device:file`), and
   `vendor_modprobe` has no file write permissions at all (so redirecting
   insmod stderr to a file does not work).
+
+## BUG2 CRC fix (DFRoot peer + DWRoot)
+
+- `~/m21root/kern-src/Kernel` was updated by the DFRoot session with the 367
+  BUG2-version files overlaid from topser9/kernel_samsung_Exynos9611 (blobless
+  clone at `~/m21root/bug2-src`, root commit `bef0ad4` "M215FXXU2BUG2").
+- `genksyms` with BUG2 headers gives `module_layout = 0x7626fb03` (vs
+  `0x7b8e5612` with BUH6). Per-file BUG2 CRCs for the required symbols live in
+  `/tmp/bug2_custom_symvers` (135 lines) and are now the active
+  `~/m21root/kern-src/Kernel/Module.symvers` (backup:
+  `Module.symvers.buh6`).
+- Rebuilt modules validated against `bug2_custom_symvers`:
+  - `engines/df/ko/dfroot-nongki-4.14.113-21183318.ko` (158112 B, our DWRoot
+    source probing `/data/user_de/0/dw.root/bootstrap` first; module_layout
+    0x7626fb03, 5 undef + 6 CRCs, no COMMON)
+  - `app/src/main/assets/nongki/4.14.113-21183318/kernelsu.ko` (3379320 B,
+    KSU_VERSION 32693, debug manager cert 0x2e8/fbe4bf..., 134 undef + 135
+    CRCs, no COMMON)
