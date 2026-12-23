@@ -103,3 +103,19 @@ box (`~/m21root`) a matching kernel tree and modules were prepared earlier:
   `/dev/dfg_gc`, `/dev/dfg_ctx`, `/dev/dfg_oe`, `/dev/dfg_we`, `/dev/dfg_xe`
   stage markers and redirects insmod stdout/stderr to `/dev/dfg_err` (0666) to
   capture toybox's strerror(errno).
+
+- Additional instrumentation: init-context shellcode dumps `syslog(READ_ALL)`
+  to `/dev/dfg_kmsg` (0666) before cloning; the grandchild redirects
+  stdout/stderr to `/dev/dfg_err` (0666) before execve("/vendor/bin/insmod").
+  Check both immediately after the next DF run.
+- Offline module audit:
+  - `kernelsu.ko` originally contained SHN_COMMON symbols (`backup_sepolicy`,
+    `ksu_late_loaded`, `ksu_cred`) because KCFLAGS included `-fcommon`. Linux
+    4.14 `kernel/module.c` rejects SHN_COMMON with `-ENOEXEC`; rebuild without
+    `-fcommon` (default clang 21) -> no COMMON symbols; all 134 undefined
+    symbols and 135 `__versions` CRCs match `Module.symvers`; relocations all
+    supported; vermagic exact.
+  - `dfroot-nongki-4.14.113-21183318.ko` has no COMMON symbols; its only
+    undefined symbols are `__stack_chk_guard`, `__stack_chk_fail`, `memcpy`,
+    `printk`, `kallsyms_lookup_name` (all vmlinux exports), CRCs match, relocs
+    supported, vermagic exact.
