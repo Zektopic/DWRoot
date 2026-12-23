@@ -18,7 +18,7 @@ public class BootReceiver extends BroadcastReceiver implements IReporter {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (new File("/dev/df").exists()) {
+        if (new File("/dev/dfg").exists()) {
             Log.i(TAG, "boot: already hooked, skipping");
             return;
         }

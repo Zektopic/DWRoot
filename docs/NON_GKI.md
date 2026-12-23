@@ -38,3 +38,40 @@ box (`~/m21root`) a matching kernel tree and modules were prepared earlier:
    and the non-GKI `dfroot.ko` built against `dw.root`'s bootstrap path).
 3. Keep the module/root manager handoff temporary: a full reboot unloads the
    LKM and clears the page-cache patch.
+
+## Implemented non-GKI port (branch `feat/non-gki`)
+
+- **DF engine (`engines/df`)**
+  - `kCrashDump` is resolved at runtime: `/apex/com.android.runtime/bin/crash_dump64`
+    when present, otherwise `/system/bin/crash_dump64` (Android 11 Samsung).
+  - Embeds the non-GKI module `ko/dfroot-nongki-4.14.113-21183318.ko`, built from
+    `lkm/nongki/dfroot.c` (kallsyms lookup, `selinux_enforcing = 0`, Samsung
+    vendor carrier candidates added: `libcodec2_soft_eac3dec.so`,
+    `libcodec2_soft_ac4dec.so`, `libremosaiclib_s5kgm2.so`).
+  - The module's UMH shell probes `/data/user_de/0/dw.root/bootstrap` first.
+  - The libc++ shellcode one-shot guard was renamed `/dev/df` -> `/dev/dfg`:
+    Samsung's 4.14 kernel already exposes a `/dev/df` device node, which made
+    DFRoot skip as "already hooked" and would have blocked `O_CREAT|O_EXCL`.
+- **bootstrap (`engines/df/bootstrap.c`, `engines/dw/src/bootstrap.c`)**
+  - If `kernelsu.ko` is staged next to `dwroot.conf`, it is loaded with
+    `finit_module(..., "allow_shell=1", 0)` instead of the GKI-only
+    `ksud late-load`; success touches `/dev/dfm6`, failure `/dev/dfme2`.
+- **App**
+  - Assets: `assets/nongki/<uname -r>/kernelsu.ko`; DF preflight enables the
+    non-GKI port when the asset and `/system/bin/crash_dump64` +
+    `/vendor/bin/insmod` exist.
+  - `Auto` still prefers DirtyClone on non-GKI (root shell) and only picks the
+    experimental DF port if selected explicitly or nothing else applies.
+  - DF staging writes `bootstrap`, `kernelsu.ko`, `dwroot.conf` into
+    `/data/user_de/0/dw.root`.
+
+### Still to verify on hardware
+
+1. Select **DirtyFrag** in DWRoot and tap Launch Root on the SM-M215F; check
+   the engine output reaches `ksud start: SUCCESS` via the non-GKI
+   `kernelsu.ko` load and `lsmod` / `getenforce` show permissive.
+2. If DirtyFrag's ESP page-cache write does not work on 4.14, fall back to the
+   DirtyClone root shell (`u:r:shell:s0`, uid 0, Enforcing) and revisit the
+   init-domain/vendor_modprobe module-load route.
+3. After `kernelsu.ko` is loaded, run the staged `ksud` install/sepolicy steps
+   so the KernelSU manager picks up the driver.

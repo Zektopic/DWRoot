@@ -115,3 +115,12 @@ reported unavailable here.
 The device was very busy (load average ~20) during testing. Reboot restores
 any page-cache patch; DirtyClone refuses before triggering init if its
 verification of the libbase hole/cave fails.
+
+## Non-GKI DirtyFrag port (SM-M215F)
+
+- A first attempt tapped Launch Root with DirtyFrag before the guard rename and
+  returned "already hooked (/dev/df exists), skipping": Samsung's 4.14 kernel
+  has its own `/dev/df` device node. The DF guard was renamed to `/dev/dfg`
+  and the APK rebuilt with the non-GKI inputs (`engines/df/ko/dfroot-nongki-4.14.113-21183318.ko`,
+  `assets/nongki/4.14.113-21183318/kernelsu.ko`).
+- Hardware re-test of DirtyFrag + `kernelsu.ko` loading is pending.

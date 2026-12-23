@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,6 +27,25 @@ static const char *stage_path(const char *name)
     static char buf[256];
     snprintf(buf, sizeof(buf), "%s/%s", g_stage, name);
     return buf;
+}
+
+#ifndef __NR_finit_module
+#define __NR_finit_module 273
+#endif
+
+/* Non-GKI KernelSU hand-off: load the staged kernelsu.ko directly instead of
+ * ksud late-load (which only knows GKI KMIs). Runs after dfroot.ko has set
+ * SELinux permissive. */
+static int load_staged_module(const char *name)
+{
+    const char *p = stage_path(name);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    long rc = syscall(__NR_finit_module, fd, "allow_shell=1", 0);
+    int err = errno;
+    close(fd);
+    if (rc != 0 && err == EEXIST) return 0;
+    return rc == 0 ? 0 : -1;
 }
 
 struct config {
@@ -321,6 +341,24 @@ int main(void)
     touch("/dev/dfm2");
     if (adopt_zygote_env())
         touch("/dev/dfmw0");
+
+    if (access(stage_path("kernelsu.ko"), R_OK) == 0) {
+        touch("/dev/dfm5");
+        blog("bootstrap: non-GKI kernelsu.ko insmod starting");
+        int mrc = load_staged_module("kernelsu.ko");
+        char done[64];
+        snprintf(done, sizeof(done), "/dev/dwdone%s", cfg.run_id);
+        if (mrc == 0) {
+            blog("bootstrap: kernelsu.ko loaded");
+            touch("/dev/dfm6");
+            touch(done);
+            return 0;
+        }
+        blog("bootstrap: kernelsu.ko load FAILED");
+        touch("/dev/dfme2");
+        touch(done);
+        return 1;
+    }
 
     touch("/dev/dfm3");
     if (cfg.set_ro && set_partitions_ro())

@@ -34,8 +34,8 @@ final class DirtyFragEngine {
             reporter.report("DirtyFrag needs Android 9+ (IpSecManager)\n");
             return 2;
         }
-        if (new File("/dev/df").exists()) {
-            reporter.report("already hooked (/dev/df exists), skipping\n");
+        if (new File("/dev/dfg").exists()) {
+            reporter.report("already hooked (/dev/dfg exists), skipping\n");
             return 0;
         }
         String logTag = ExploitRunner.systemProperty("persist.log.tag", "");
@@ -43,26 +43,45 @@ final class DirtyFragEngine {
             reporter.report("ERROR: Developer Options -> 'Log buffer size' is Off. Change it and retry.\n");
             return 2;
         }
+        String release = ExploitRunner.kernelRelease();
+        String ksuAsset = ExploitRunner.nonGkiAsset(ctx, release);
+        boolean nonGki = ksuAsset != null;
+
         String su = suManagerPackage;
         if (su == null) {
             SharedPreferences prefs = ctx.getSharedPreferences(ExploitRunner.PREFS_NAME, Context.MODE_PRIVATE);
             su = prefs.getString(ExploitRunner.PREF_SU_MANAGER, null);
         }
-        if (su == null) { reporter.report("no SU manager selected\n"); return 2; }
+        if (su == null) {
+            if (!nonGki) { reporter.report("no SU manager selected\n"); return 2; }
+            su = "me.weishu.kernelsu";
+        }
 
         File bin = new File(ctx.getApplicationInfo().nativeLibraryDir, "libdfengine.so");
         if (!bin.exists()) { reporter.report("libdfengine.so missing\n"); return 2; }
 
-        // Stage bootstrap + ksud + dwroot.conf in the device-protected data dir
-        // (/data/user_de/0/dw.root), which dfroot.ko's UMH shell probes.
+        // Stage bootstrap + ksud/kernelsu.ko + dwroot.conf in the
+        // device-protected data dir (/data/user_de/0/dw.root), which
+        // dfroot.ko's UMH shell probes.
         File dataDir = ctx.getFilesDir().getParentFile();
         if (dataDir == null) { reporter.report("no data dir\n"); return 2; }
         ExploitRunner.copy(new File(ctx.getApplicationInfo().nativeLibraryDir, "libbootstrap.so"),
                 new File(dataDir, "bootstrap"));
-        String stagedKsud = ExploitRunner.stageRootManagerBinary(ctx, su);
-        if (stagedKsud == null) {
-            reporter.report("SU manager has no libksud.so/libapd.so: " + su + "\n");
-            return 2;
+        if (nonGki) {
+            File ksuDst = new File(dataDir, "kernelsu.ko");
+            try (java.io.InputStream in = ctx.getAssets().open(ksuAsset);
+                 java.io.OutputStream out = new java.io.FileOutputStream(ksuDst)) {
+                byte[] buf = new byte[16384];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+            ksuDst.setReadable(true, false);
+            reporter.report("DirtyFrag: non-GKI mode (" + release + "); bootstrap will insmod staged kernelsu.ko\n");
+        } else {
+            String stagedKsud = ExploitRunner.stageRootManagerBinary(ctx, su);
+            if (stagedKsud == null) {
+                reporter.report("SU manager has no libksud.so/libapd.so: " + su + "\n");
+                return 2;
+            }
         }
         SharedPreferences prefs = ctx.getSharedPreferences(ExploitRunner.PREFS_NAME, Context.MODE_PRIVATE);
         ExploitRunner.writeRootConfig(ctx, su,
