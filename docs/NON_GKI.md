@@ -77,3 +77,29 @@ box (`~/m21root`) a matching kernel tree and modules were prepared earlier:
    init-domain/vendor_modprobe module-load route.
 3. After `kernelsu.ko` is loaded, run the staged `ksud` install/sepolicy steps
    so the KernelSU manager picks up the driver.
+
+## Cross-session debugging notes (DFRoot peer + DWRoot)
+
+- Verified from device CIL (DFRoot peer): init -> vendor_modprobe transition is
+  policy-allowed; `vendor_modprobe` has `module_load` on `vendor_file` and
+  `entrypoint` on `vendor_toolbox_exec`. Instrumented libcxx.S confirmed
+  `execve("/vendor/bin/insmod", ...)` succeeds (no exec-fail marker), but the
+  module still never reaches init (no `/dev/dfm0`). SELinux shows no
+  `module_load` denial, so the failure is inside the kernel module loader
+  (validation/CRC/unknown symbol) or toybox insmod, not the domain transition.
+- Device `/proc/config.gz` and `kern-src/Kernel/.config` are identical (only two
+  tree-only keys: `CONFIG_SWAP_ENABLE_READAHEAD`, `CONFIG_SEC_DEBUG_SOFTDOG`),
+  so MODVERSIONS CRCs from that tree's `Module.symvers` should match.
+- `/dev/df*` collisions: Samsung exposes `/dev/df`, `/dev/df2`, `/dev/df3`,
+  `/dev/dfxpre`. `create_mark` files are created with mode 0000, so markers
+  and kmsg dumps are unreadable until created with mode 0666.
+- KernelSU module must match the installed manager: manager versionCode 32693
+  (`samsung-v2.2-6-ge8e901bb`, debug cert SHA-256
+  `fbe4bf0c9c664e519cfeab8aad1837a0694cab0bbf1cd04c6fb4011923176ebd`, cert size
+  0x2e8). Rebuild `kernelsu.ko` with `CONFIG_KSU=m KSU_VERSION=32693
+  KSU_EXPECTED_SIZE=0x2e8 KSU_EXPECTED_HASH=fbe4...` (Kbuild fallback in a
+  git-less source tree otherwise hardcodes KSU_VERSION=16).
+- Diagnostic shellcode in `engines/df/libcxx.S` now creates `/dev/dfg_wk`,
+  `/dev/dfg_gc`, `/dev/dfg_ctx`, `/dev/dfg_oe`, `/dev/dfg_we`, `/dev/dfg_xe`
+  stage markers and redirects insmod stdout/stderr to `/dev/dfg_err` (0666) to
+  capture toybox's strerror(errno).
