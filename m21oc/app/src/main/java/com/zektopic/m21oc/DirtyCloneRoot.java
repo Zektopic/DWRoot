@@ -68,10 +68,14 @@ final class DirtyCloneRoot {
         }
 
         // Fast path: daemon already installed and alive (e.g. by DWRoot).
+        // --connect requires an existing daemon and never runs the exploit;
+        // --serve and --connect are mutually exclusive, so pair --connect with
+        // a trivial command rather than --serve.
         List<String> probe = new ArrayList<>();
         probe.add(bin.getAbsolutePath());
         probe.add("-C");
-        probe.add("-S");
+        probe.add("-c");
+        probe.add("true");
         int prc = run(bin, probe, null, line -> {});
         if (prc == 0) {
             rep.report("DirtyClone daemon already active");
