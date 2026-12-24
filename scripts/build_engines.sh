@@ -26,11 +26,14 @@ $CC -O2 -nostdlib -static -ffreestanding -fno-stack-protector \
     -o splicehelper splicehelper.c
 $STRIP splicehelper || true
 $CC -O2 -fno-stack-protector -fomit-frame-pointer -I. \
-    exp.c libcxx.S elf_parser.c -o "$OUT/libdfengine.so" -llog \
+    exp.c libcxx.S libcxx_nokia.S elf_parser.c -o "$OUT/libdfengine.so" -llog \
     -Wl,-z,max-page-size=16384
 $CC -O2 -static -fno-stack-protector -fomit-frame-pointer \
     bootstrap.c -o "$OUT/libbootstrap.so" -Wl,-z,max-page-size=16384
-ls -l "$OUT/libdfengine.so" "$OUT/libbootstrap.so"
+$CC -O2 -Wall -o "$OUT/librshd.so" nokia/rshd.c -Wl,-z,max-page-size=16384
+$CC -O2 -Wall -o "$OUT/librsh.so" nokia/rsh.c -Wl,-z,max-page-size=16384
+$STRIP "$OUT/librshd.so" "$OUT/librsh.so" || true
+ls -l "$OUT/libdfengine.so" "$OUT/libbootstrap.so" "$OUT/librshd.so" "$OUT/librsh.so"
 
 echo "== [2/4] DirtyWrap engine (engines/dw, GPL-2.0, from DirtyWrap-Android) =="
 cd "$ROOT/engines/dw"

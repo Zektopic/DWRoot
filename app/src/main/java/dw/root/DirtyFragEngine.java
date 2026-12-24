@@ -46,6 +46,7 @@ final class DirtyFragEngine {
         String release = ExploitRunner.kernelRelease();
         String ksuAsset = ExploitRunner.nonGkiAsset(ctx, release);
         boolean nonGki = ksuAsset != null;
+        boolean nokiaPort = ExploitRunner.isNokia194(release);
 
         String su = suManagerPackage;
         if (su == null) {
@@ -53,7 +54,7 @@ final class DirtyFragEngine {
             su = prefs.getString(ExploitRunner.PREF_SU_MANAGER, null);
         }
         if (su == null) {
-            if (!nonGki) { reporter.report("no SU manager selected\n"); return 2; }
+            if (!nonGki && !nokiaPort) { reporter.report("no SU manager selected\n"); return 2; }
             su = "me.weishu.kernelsu";
         }
 
@@ -89,7 +90,7 @@ final class DirtyFragEngine {
                 ExploitRunner.stageRootManagerBinary(ctx, su);
                 reporter.report("DirtyFrag: non-GKI mode (" + release + "); bootstrap will run ksud late-load\n");
             }
-        } else {
+        } else if (!nokiaPort) {
             String stagedKsud = ExploitRunner.stageRootManagerBinary(ctx, su);
             if (stagedKsud == null) {
                 reporter.report("SU manager has no libksud.so/libapd.so: " + su + "\n");

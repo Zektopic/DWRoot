@@ -29,7 +29,7 @@ exploits whose preconditions are present:
 
 | Exploit | Minimum Android | Kernel conditions | Other requirements |
 | --- | --- | --- | --- |
-| DF DirtyFrag | 9 (API 28, `IpSecManager`) | GKI 5.10/5.15/6.1/6.6/6.12/6.18 before the stable fix (5.10.255, 5.15.205, 6.1.171, 6.6.138, 6.12.87, 6.18.28, 7.0.5). Also has a non-GKI 4.14 port for the Samsung Exynos 9611 SM-M215F (`4.14.113-21183318`) — see below. | `/apex/.../crash_dump64` (or `/system/bin/crash_dump64` on the non-GKI port), writable-by-init app data dir, loadable unsigned module, SU manager with `libksud.so` (KernelSU/SukiSU/KowSU/APatch). 4K pages, arm64. |
+| DF DirtyFrag | 9 (API 28, `IpSecManager`) | GKI 5.10/5.15/6.1/6.6/6.12/6.18 before the stable fix (5.10.255, 5.15.205, 6.1.171, 6.6.138, 6.12.87, 6.18.28, 7.0.5). Also has a non-GKI 4.14 port for the Samsung Exynos 9611 SM-M215F (`4.14.113-21183318`) and a 4.19 no-module port for the HMD Nokia 5.4 (`4.19.157-perf`) — see below. | `/apex/.../crash_dump64` (or `/system/bin/crash_dump64` on the Samsung non-GKI port), writable-by-init app data dir, loadable unsigned module (GKI/Samsung), or APEX `crash_dump64` + `/system/lib64/libc++.so` (Nokia port), SU manager with `libksud.so` (GKI/Samsung). 4K pages, arm64. |
 | DW DirtyWrap | 9 | v4.20 up to the fix (6.1.195, 6.6.165, 6.12.122, 6.18.68, 7.3.9, 7.4-rc6). 5.10/5.15 went EOL without a fix | `CONFIG_TLS` and the `tls` module/ULP already loaded (`/proc/sys/net/ipv4/tcp_available_ulp` contains `tls`, or `tls` in `/proc/modules`). GKI builds after Jan 2026 disabled `CONFIG_TLS`; some OEM kernels still ship it. 4K pages. |
 | DC DirtyClone | 9 | 3.9–5.10.256, 5.11–5.15.207, 5.16–6.1.173, 6.2–6.6.140, 6.7–6.12.90, 6.13–6.18.32, 6.19–7.0.9 (fixes: 5.10.257, 5.15.208, 6.1.174, 6.6.141, 6.12.91, 6.18.33, 7.0.10, 7.1-rc5) | `libbase.so` with `~LogMessage`, loopback UDP, `app_process`/IpSecManager. 4K pages, arm64. |
 | GL GhostLock | profile-defined (engine verified to start on Android 11; bundled profiles target 5.10–6.18) | Exact `uname -r` match against a bundled LSPrivilege profile (88 profiles, kernels 5.10–6.18) | arm64, profile in `assets/glprofiles`. This is inherently per-build: an exact kernel release is required. |
@@ -94,6 +94,42 @@ Known limits of the non-GKI DF path:
   checks still apply. Sysfs tuning such as the M21 OC app expects this
   DF+KernelSU boot rather than DirtyClone-only root (see below).
 
+### Nokia 5.4 (Android 12, kernel 4.19.157-perf, non-GKI)
+
+Tested device: **HMD Nokia 5.4** (`DRDA_sprout` / `DoctorDoom`, SM6115 Snapdragon 662),
+Android 12 (API 31), build `00WW_3_46F`, kernel `4.19.157-perf`, 4K pages, arm64,
+locked bootloader (`ro.boot.flash.locked=1`, `sys.oem_unlock_allowed=0`),
+SELinux Enforcing.
+
+- **DirtyFrag (DF)** now has a no-module 4.19 port: the AES-CBC page-cache write
+  patches `/apex/com.android.runtime/bin/crash_dump64` with `splicehelper`, then
+  patches `/system/lib64/libc++.so` (`std::ostream::sentry`) with a small
+  shellcode (`engines/df/libcxx_nokia.S`). When init logs and hits the hook, the
+  shellcode calls `fchmodat("/data/local/tmp", 0777)` from init, sets
+  `/proc/self/attr/exec = u:r:shell:s0`, and execs
+  `<app nativeLibraryDir>/librshd.so` through `/system/bin/sh -c`. The engine
+  considers it successful when `/dev/dfg3` appears and returns `rc=0`.
+- **Root server** (`engines/df/nokia/rshd.c`, packaged as `librshd.so`): runs as
+  uid 0 in `u:r:shell:s0` and serves commands on the abstract UNIX socket
+  `@dwrootd`. It also forks a logcat poller (`DWRootCmd` tag) and writes results
+  to `/data/local/tmp/.dwroot_out` (0666) so the app command box can run root
+  commands even though the app domain cannot connect to a shell-domain socket.
+  The client `engines/df/nokia/rsh.c` (`librsh.so`) can be run from adb shell:
+  `P=$(pm path dw.root | sed 's/package://;s/base.apk//'); "${P}lib/arm64/librsh.so" -c 'id'`.
+- **DirtyClone (DC)** is disabled on this kernel: its GRO page-cache write
+  path crashed/rebooted the Nokia during testing (even unchanged no-op writes).
+  **DirtyWrap (DW)** is unavailable (no kTLS module/ULP); **GhostLock (GL)** has
+  no 4.19 profile. Kernel module loading is not used: HMD's matching 5.4
+  defconfigs enable `CONFIG_MODULE_SIG_FORCE=y` + SHA512 signing and vendor
+  `.ko` files are signed.
+- **Known limits of the Nokia port**: init's seccomp filter blocks
+  `socket(AF_INET)` with `EACCES`, so the root server uses AF_UNIX only; the
+  shell domain lacks `capability dac_override`, so the init shellcode
+  temporarily chmods `/data/local/tmp` to 0777 (until reboot) and the server
+  writes its response file there; `getenforce` still reports `Enforcing`; root
+  and the server are per-boot. No SU manager is required for this path. Full
+  notes: [`docs/NOKIA_4_19.md`](docs/NOKIA_4_19.md).
+
 ## How it works
 
 The app is a thin UI + preflight + launcher. Each exploit is a standalone
@@ -116,7 +152,10 @@ directory and executed as its own process (not linked into the app):
   stays executable while `bprm_set_creds` remains active, copies the staged
   files to `/data/local/tmp`, and runs `bootstrap` as a shell-SID UMH helper
   with init's keyrings; `bootstrap` invokes the manager's `ksud late-load`
-  and relabels `/data/adb/ksud`.
+  and relabels `/data/adb/ksud`. On the Nokia 5.4 4.19 port DF skips the
+  kernel module and instead installs a `libc++` shellcode that transitions
+  init to `u:r:shell:s0` and starts the `librshd.so` root command server (see
+  the Nokia section above).
 - **DW** (`libdwengine.so`): single self-contained binary from
   DirtyWrap-Android. Stage 0 overwrites the page cache of `/system/bin/iptables`
   via the kTLS `sk_msg_clone` cursor bug so netd re-execs a payload on
@@ -148,11 +187,12 @@ app/                 Android app (Java, minSdk 24, arm64-v8a)
     DirtyFragEngine.java    IpSecManager AES-CBC setup + libdfengine.so
     GhostLockEngine.java    exact-profile lookup + libglengine.so
     BootReceiver.java       optional start-at-boot (Auto)
-  src/main/jniLibs/arm64-v8a/   built engines (see scripts/build_engines.sh)
+  src/main/jniLibs/arm64-v8a/   built engines (see scripts/build_engines.sh; includes librshd.so/librsh.so for Nokia)
   src/main/assets/glprofiles/   LSPrivilege PRIV1 profiles, named by uname -r
   src/main/assets/nongki/4.14.113-21183318/kernelsu.ko  non-GKI KernelSU LKM
 engines/
-  df/   DFRoot sources (exp.c, libcxx.S, splicehelper.c, bootstrap.c, lkm/) + ko/
+  df/   DFRoot sources (exp.c, libcxx.S, libcxx_nokia.S, splicehelper.c, bootstrap.c, lkm/) + ko/
+        nokia/rshd.c, nokia/rsh.c  Nokia 4.19 AF_UNIX root server + client (librshd.so/librsh.so)
         lkm/nongki/dfroot.c   non-GKI 4.14 data-only SELinux hook-redirect LKM
   dw/   DirtyWrap-Android sources and prebuilt blobs (GPL-2.0)
   dc/   dirtyclone-cli sources (GPL-3.0), with Android 11 cave symbols added
@@ -168,8 +208,9 @@ docs/                      architecture and test notes (NON_GKI.md, TESTING.md)
 GitHub releases under
 [Zektopic/DWRoot](https://github.com/Zektopic/DWRoot/releases):
 
-- `v0.3-alpha` — DWRoot APK with non-GKI DirtyFrag + KernelSU support and the
-  M21 OC controls; latest APK at the time of writing.
+- `v0.3-alpha` — DWRoot APK with non-GKI DirtyFrag + KernelSU (SM-M215F),
+  Nokia 5.4 4.19 no-module root server port, and the M21 OC controls; latest
+  APK asset at the time of writing.
 - `m21oc-v1.0` — standalone M21 OC APK.
 - `v0.2-alpha` — earlier multi-exploit build (superseded).
 
@@ -215,6 +256,14 @@ needed.
    After `ksud late-load` completes, KernelSU shows Working and
    `adb shell su -c 'id; getenforce'` returns uid 0 under `Enforcing`.
    Root and the hook redirect are per-boot.
+6. **Nokia 5.4 (4.19.157-perf, Android 12)**: open DWRoot and pick **Auto**
+   (Auto selects DF; DirtyClone is disabled on this kernel), then tap
+   **Launch Root**. No SU manager is needed. The app command box then runs
+   commands as uid 0 (`u:r:shell:s0`, SELinux still `Enforcing`) through the
+   root server; from adb shell the same server is reachable with the APK's
+   `librsh.so` client:
+   `P=$(pm path dw.root | sed 's/package://;s/base.apk//'); "${P}lib/arm64/librsh.so" -c 'id'`.
+   Root is per-boot.
 
 ### M21 OC app
 
@@ -256,6 +305,12 @@ DWRoot is a combined distribution of separate programs:
   `android11-4.14-main`, with non-GKI 4.14 fixes (legacy direct syscall
   wrappers, pre-4.17 SID fallback, BUG2 `Module.symvers`). The KernelSU
   manager APK itself is not redistributed here.
+- `engines/df/libcxx_nokia.S`, `engines/df/nokia/rshd.c`,
+  `engines/df/nokia/rsh.c` and the built `librshd.so`/`librsh.so`: written for
+  DWRoot (GPL-2.0) for the Nokia 5.4 4.19 port; the Nokia reference kernel tree
+  used during development came from
+  [HMD-Nokia-OSS-Kernels/android_kernel_hmd_nokia5.4](https://github.com/HMD-Nokia-OSS-Kernels/android_kernel_hmd_nokia5.4)
+  (HMD Global's published GPL kernel source).
 - `engines/dw/`: GPL-2.0, from
   [HoneyWhiteCloud/DirtyWrap-Android](https://github.com/honeywhitecloud/dirtywrap-android).
   Local change: staging directory patched to `/data/user_de/0/dw.root`.
