@@ -39,6 +39,48 @@ All under `https://android.googleapis.com/packages/ota-api/package/<hash>.zip`.
 Metadata says `pre-device=DRD_sprout`; the phone reports `DRDA_sprout`. Do not
 flash extracted images without verifying variant/bootloader compatibility.
 
+### Chain applied successfully (2026-12-24)
+
+Exact 3.46F images are in `C:\Users\manup\Documents\Nokia-5.4-ROM\extracted_3_46F\`
+(25 images, 4,608,651,264 bytes). Checksums:
+`extracted_3_46F_SHA256SUMS.txt`; target manifest summary:
+`ota_3_46F_partition_manifest.txt`.
+
+Method:
+
+1. `ssut/payload-dumper-go` v2.1.0 cannot apply these deltas: it rejects
+   `PUFFDIFF` install operations used by boot, recovery, system, and system_ext.
+2. `rhythmcache/payload-dumper-rust` v0.8.4 (`payload_dumper.exe`) applies the
+   incremental deltas with `--source-dir` and produced correct data regions in
+   ~5–24 s per step. However, its output fails hash verification for the five
+   dynamic partitions (`custom`, `product`, `system`, `vendor`, `system_ext`)
+   because their dm-verity hash-tree and FEC parity blocks are left zeroed.
+3. Those regions were regenerated from the AVB hashtree descriptor embedded in
+   each image's `vbmeta` block (footer `AVBf` -> `vbmeta_offset`, tag-1
+   `AvbHashtreeDescriptor`):
+   - **Hash tree:** SHA-1/SHA-256 per descriptor, digest = `hash(salt + block)`,
+     each digest padded to 32 bytes with zeros, 128 digest slots per 4096-byte
+     hash block, levels packed top-down (highest level first); root digest =
+     `hash(salt + top_block)`. Matches Android's `avbtool` layout and was first
+     validated byte-for-byte against the old 3.460 `custom.img`.
+   - **FEC:** AOSP `libfec` RS(255,253) over GF(2^8) polynomial `0x11d`,
+     `fcr=0`, `prim=1`, 4096-byte blocks. `rounds = ceil(data_blocks/253)`;
+     data block for round `i`, column `j` is `j*rounds + i` (zero past
+     `fec_data_extent`); parity is stored round-major with the two root bytes
+     interleaved per data byte (`fec[k*2 + root]`). Validated byte-for-byte
+     against the old 3.460 `custom.img` and all five base dynamic partitions.
+4. The regenerated tree and FEC were written into each step's images, then the
+   next delta was applied using the fixed images as `--source-dir`. After every
+   step all 25 output files were checked for exact size and SHA-256 against the
+   target `new_partition_info.hash` values in that delta's payload manifest;
+   all six steps passed. Final 3.46F partition hashes are in
+   `ota_3_46F_partition_manifest.txt` (for example `custom.img` =
+   `0970e38eb0d3938c81090e9da1c6d03d04d2fd19b9c9c2a11a5bb74d81fd0f41`,
+   `system.img` = `f1a3042ccaade0e5ab2b62f457cdc5b090a74d622d38f49ec7669c4a89167e20`).
+
+Result: both `extracted/` (exact 3.460 base) and `extracted_3_46F/` (exact
+3.46F incremental chain) are available in the local workspace.
+
 ## XDA references gathered
 
 - Stock ROM thread: https://xdaforums.com/t/stock-rom-nokia-5-4-android-12-and-android-10.4700094/
