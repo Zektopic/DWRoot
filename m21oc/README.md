@@ -17,18 +17,24 @@ kernel 4.14.113) to trigger stock-max performance and power-management state.
   `Permission denied`. The framework commands (`cmd power`,
   `cmd thermalservice`, `dumpsys deviceidle`, `settings`) work with
   DirtyClone root alone.
-- **Root + Max Performance**: enables `cmd power set-fixed-performance-mode-enabled
-  true`, `cmd thermalservice override-status 0`, `dumpsys deviceidle disable`,
-  `settings put global low_power 0`, then sets CPU `performance` governor,
-  writes Mali `dvfs_max_lock = 1053000` (stock max; the driver then reports
-  `-1` / unlocked) and MIF max 2093000 via the writable Exynos
+- **CPU Max OC**: CPU-only profile for BOINC and other sustained CPU work.
+  Enables `cmd power set-fixed-performance-mode-enabled true`,
+  `dumpsys deviceidle disable`, `settings put global low_power 0`, then sets
+  all CPU0–7 to the `performance` governor and writes each core's stock
+  `cpuinfo_max_freq` to `scaling_max_freq` (no voltage or above-factory
+  overclocking; the Exynos thermal driver remains active and can still
+  throttle).
+- **Complete GPU+CPU**: everything in CPU Max OC plus `cmd thermalservice
+  override-status 0`, Mali `dvfs_max_lock = 1053000` (stock max; the driver
+  then reports `-1` / unlocked) and MIF max 2093000 via the writable Exynos
   `exynos_data/debug_scaling_devfreq_max` PM-QoS request (the generic devfreq
   `max_freq` file is read-only 0444 on this kernel and always returns
   `Permission denied` on write, even as root).
 - **Restore Defaults**: reverses the framework controls and tries to restore
   `schedutil` / clear the GPU max lock.
-- **Show Status**: prints CPU governors/frequencies, Mali DVFS table/lock,
-  MIF devfreq, thermal service status, deviceidle and low_power state.
+- **Show Status**: prints CPU governors/current/max/hwmax frequencies, Mali
+  DVFS table/lock, MIF devfreq, vendor thermal cooling-device states, thermal
+  service status, deviceidle and low_power state.
 
 Known limitations on this device:
 - DirtyClone root and the DirtyFrag/KernelSU hook redirect are both per-boot;
@@ -43,18 +49,27 @@ Known limitations on this device:
   `--serve` are mutually exclusive), so an existing DirtyClone daemon is
   reused instead of reinstalled.
 - No voltage or above-factory overclocking is attempted; targets are the
-  stock-max OPPs in the kernel's own DVFS table.
-- Removing thermal protection is hazardous; use cooling under sustained load
-  (the test device has a heatsink and runs on AC with the battery removed).
+  stock-max OPPs in the kernel's own DVFS table. "OC" here means stock-max
+  clocks.
+- `cmd thermalservice override-status 0` only overrides the Android
+  ThermalService status; the Exynos vendor thermal driver
+  (`cooling_device*` / thermal zones) still throttles at its limits. Removing
+  thermal protection is hazardous; use cooling under sustained load (the
+  test device has a heatsink and runs on AC with the battery removed).
 
 Verified on 2026-12-24 on the SM-M215F (`4.14.113-21183318`, BUG2) with
 DWRoot DF + KernelSU loaded and the DirtyClone daemon already running:
 - Probe reports `DirtyClone daemon already active` and skips reinstall.
-- **Root + Max Performance**: `fixed_perf_rc=0`, `thermal_override_rc=0`,
-  `low_power_rc=0`, all 8 CPU `gov_rc=0` (governors become `performance`),
-  `gpu_max_lock_rc=0`, `mif_max_rc=0`, `exit rc=0`.
-- **Show Status** reports thermal override active/status 0, `deviceidle`
-  disabled, governors `performance`, MIF `debug_scaling_devfreq_max=2093000`.
+- **CPU Max OC**: `fixed_perf_rc=0`, `low_power_rc=0`, all 8 CPU
+  `gov_rc=0 max_rc=0` (governors `performance`; little cores keep
+  `scaling_max_freq=1742000`; big-core `scaling_max_freq` writes return 0 but
+  the Exynos thermal driver re-applies `cooling_device3` caps immediately,
+  e.g. 1456000–1768000 while BIG is ~85 °C), `exit rc=0`.
+- **Complete GPU+CPU**: framework fixed-perf/thermal-override/low-power
+  `rc=0`, CPU as above, `gpu_max_lock_rc=0`, `mif_max_rc=0`, `exit rc=0`.
+- **Show Status** reports CPU max/hwmax, vendor cooling-device states,
+  thermal override active/status 0, `deviceidle` disabled, governors
+  `performance`, MIF `debug_scaling_devfreq_max=2093000`.
 - **Restore Defaults**: enables deviceidle, resets thermal override
   (`IsStatusOverride: false`), all 8 CPU governors back to `schedutil`,
   `gpu_unlock_rc=0`, `exit rc=0`.

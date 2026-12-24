@@ -219,12 +219,16 @@ needed.
 ### M21 OC app
 
 `m21oc/` is a small standalone Android app for the SM-M215F that toggles
-stock-max performance (CPU `performance` governor, Mali `dvfs_max_lock`
-1053000, MIF 2093000, fixed-performance mode, thermal override status 0,
-deviceidle disabled, low-power off) and restores defaults. Its sysfs writes
-need root and an enforcing-bypassed domain, so boot the device with DWRoot
-**DF + KernelSU** first; DirtyClone-only root (`u:r:shell:s0` with SELinux
-actively enforcing at boot) gets `Permission denied` on those sysfs files.
+stock-max performance and restores defaults. **CPU Max OC** is the CPU-only
+profile for BOINC/sustained CPU work (fixed-performance mode, deviceidle
+disabled, low-power off, all cores `performance` governor with stock-max
+`scaling_max_freq`). **Complete GPU+CPU** adds thermal override status 0,
+Mali `dvfs_max_lock` 1053000 and MIF 2093000 (via the writable Exynos
+`debug_scaling_devfreq_max`). No voltage/above-factory overclocking is done,
+and the Exynos thermal driver remains active. Its sysfs writes need root and
+an enforcing-bypassed domain, so boot the device with DWRoot **DF +
+KernelSU** first; DirtyClone-only root (`u:r:shell:s0` with SELinux actively
+enforcing at boot) gets `Permission denied` on those sysfs files.
 See [`m21oc/README.md`](m21oc/README.md).
 
 Recovery is a reboot: page-cache patches, the module and SELinux state all

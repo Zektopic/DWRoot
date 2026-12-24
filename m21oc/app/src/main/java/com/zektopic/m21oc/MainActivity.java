@@ -34,20 +34,39 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
     private final ExecutorService mExec = Executors.newSingleThreadExecutor();
     private TextView mLog;
     private ScrollView mScroll;
+    private Button mBtnCpu;
     private Button mBtnPerf;
     private Button mBtnRestore;
     private Button mBtnStatus;
     private volatile boolean mBusy;
 
-    private static final String SCRIPT_APPLY =
+    private static final String SCRIPT_CPU_MAX =
+            "echo '--- framework: keep CPU awake for BOINC/CPU loads ---'; " +
+            "cmd power set-fixed-performance-mode-enabled true; echo fixed_perf_rc=$?; " +
+            "dumpsys deviceidle disable 2>&1 | head -2; " +
+            "settings put global low_power 0; echo low_power_rc=$?; " +
+            "echo '--- CPU: performance governor + stock max scaling_max_freq ---'; " +
+            "for c in /sys/devices/system/cpu/cpu[0-7]; do " +
+            "  hwmax=$(cat $c/cpufreq/cpuinfo_max_freq 2>/dev/null); " +
+            "  echo performance > $c/cpufreq/scaling_governor 2>&1; grc=$?; " +
+            "  if [ -n \"$hwmax\" ]; then echo $hwmax > $c/cpufreq/scaling_max_freq 2>&1; mrc=$?; else mrc=skip; fi; " +
+            "  echo \"$c gov_rc=$grc max_rc=$mrc hwmax=$hwmax max=$(cat $c/cpufreq/scaling_max_freq 2>&1)\"; " +
+            "done; " +
+            "echo '--- done ---'";
+
+    private static final String SCRIPT_COMPLETE =
             "echo '--- framework: fixed performance + thermal override ---'; " +
             "cmd power set-fixed-performance-mode-enabled true; echo fixed_perf_rc=$?; " +
             "cmd thermalservice override-status 0; echo thermal_override_rc=$?; " +
             "dumpsys deviceidle disable 2>&1 | head -2; " +
             "settings put global low_power 0; echo low_power_rc=$?; " +
-            "echo '--- CPU governors -> performance (needs DF+KernelSU boot) ---'; " +
+            "echo '--- CPU: performance + stock max scaling_max_freq (needs DF+KernelSU boot) ---'; " +
             "for c in /sys/devices/system/cpu/cpu[0-7]; do " +
-            "  echo performance > $c/cpufreq/scaling_governor 2>&1; echo \"$c gov_rc=$?\"; done; " +
+            "  hwmax=$(cat $c/cpufreq/cpuinfo_max_freq 2>/dev/null); " +
+            "  echo performance > $c/cpufreq/scaling_governor 2>&1; grc=$?; " +
+            "  if [ -n \"$hwmax\" ]; then echo $hwmax > $c/cpufreq/scaling_max_freq 2>&1; mrc=$?; else mrc=skip; fi; " +
+            "  echo \"$c gov_rc=$grc max_rc=$mrc hwmax=$hwmax max=$(cat $c/cpufreq/scaling_max_freq 2>&1)\"; " +
+            "done; " +
             "echo '--- GPU: lock max to stock 1053000 kHz ---'; " +
             "echo 1053000 > /sys/devices/platform/11500000.mali/dvfs_max_lock 2>&1; echo gpu_max_lock_rc=$?; " +
             "echo '--- MIF devfreq max 2093000 (Exynos debug PM-QoS request) ---'; " +
@@ -72,7 +91,7 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
     private static final String SCRIPT_STATUS =
             "echo '--- CPU ---'; " +
             "for c in /sys/devices/system/cpu/cpu[0-7]; do " +
-            "  echo \"$(basename $c) gov=$(cat $c/cpufreq/scaling_governor 2>&1) cur=$(cat $c/cpufreq/scaling_cur_freq 2>&1) hwmax=$(cat $c/cpufreq/cpuinfo_max_freq 2>&1)\"; done; " +
+            "  echo \"$(basename $c) gov=$(cat $c/cpufreq/scaling_governor 2>&1) cur=$(cat $c/cpufreq/scaling_cur_freq 2>&1) max=$(cat $c/cpufreq/scaling_max_freq 2>&1) hwmax=$(cat $c/cpufreq/cpuinfo_max_freq 2>&1)\"; done; " +
             "echo '--- GPU (Mali) ---'; " +
             "echo \"table: $(cat /sys/devices/platform/11500000.mali/dvfs_table 2>&1)\"; " +
             "echo \"max_lock: $(cat /sys/devices/platform/11500000.mali/dvfs_max_lock 2>&1)\"; " +
@@ -82,6 +101,9 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
             "echo '--- MIF devfreq ---'; " +
             "echo \"gov=$(cat /sys/class/devfreq/17000010.devfreq_mif/governor 2>&1) cur=$(cat /sys/class/devfreq/17000010.devfreq_mif/cur_freq 2>&1) max=$(cat /sys/class/devfreq/17000010.devfreq_mif/max_freq 2>&1) min=$(cat /sys/class/devfreq/17000010.devfreq_mif/min_freq 2>&1)\"; " +
             "echo \"mif_debug_max=$(cat /sys/class/devfreq/17000010.devfreq_mif/exynos_data/debug_scaling_devfreq_max 2>&1) mif_scaling_min=$(cat /sys/class/devfreq/17000010.devfreq_mif/scaling_devfreq_min 2>&1) avail=$(cat /sys/class/devfreq/17000010.devfreq_mif/available_frequencies 2>&1)\"; " +
+            "echo '--- Thermal cooling (vendor) ---'; " +
+            "for d in /sys/class/thermal/cooling_device*; do " +
+            "  echo \"$(basename $d) $(cat $d/type 2>&1) state=$(cat $d/cur_state 2>&1)/$(cat $d/max_state 2>&1)\"; done; " +
             "echo '--- Thermal / idle ---'; " +
             "dumpsys thermalservice 2>&1 | grep -E 'IsStatusOverride|Thermal Status|mValue=' | head -8; " +
             "echo \"deviceidle_enabled=$(dumpsys deviceidle enabled 2>&1 | tr '\\n' ' ')\"; " +
@@ -103,14 +125,17 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
         root.addView(title);
 
         TextView warn = new TextView(this);
-        warn.setText("Stock-max performance only (no voltage/above-factory OC). Requires DirtyClone root; " +
-                "root and all tweaks reset on reboot. Disabling thermal limits removes overheat protection — use cooling under load. " +
-                "CPU/GPU sysfs writes need DWRoot DirtyFrag + KernelSU loaded on this boot; without it SELinux Enforcing logs Permission denied.");
+        warn.setText("Stock-max clocks only (no voltage/above-factory OC). Requires DirtyClone root; " +
+                "root and all tweaks reset on reboot. CPU/GPU sysfs writes need DWRoot DirtyFrag + KernelSU loaded on this boot; " +
+                "without it SELinux Enforcing logs Permission denied. ThermalService override affects Android thermal status only — " +
+                "the Exynos thermal driver still throttles at its limits, so use cooling under sustained load.");
         warn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         warn.setPadding(0, dp(6), 0, dp(8));
         root.addView(warn);
 
-        mBtnPerf = makeButton("Root + Max Performance", v -> runAction("apply"));
+        mBtnCpu = makeButton("CPU Max OC", v -> runAction("cpumax"));
+        root.addView(mBtnCpu);
+        mBtnPerf = makeButton("Complete GPU+CPU", v -> runAction("complete"));
         root.addView(mBtnPerf);
         mBtnRestore = makeButton("Restore Defaults", v -> runAction("restore"));
         root.addView(mBtnRestore);
@@ -147,6 +172,7 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
 
     private void setBusy(boolean busy) {
         mBusy = busy;
+        mBtnCpu.setEnabled(!busy);
         mBtnPerf.setEnabled(!busy);
         mBtnRestore.setEnabled(!busy);
         mBtnStatus.setEnabled(!busy);
@@ -158,12 +184,16 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
         mLog.setText("");
         mExec.execute(() -> {
             try {
-                report("=== " + action.toUpperCase() + " ===");
+                String label = "cpumax".equals(action) ? "CPU MAX OC"
+                        : "complete".equals(action) ? "COMPLETE GPU+CPU"
+                        : action.toUpperCase();
+                report("=== " + label + " ===");
                 if (!DirtyCloneRoot.ensureRoot(getApplicationContext(), this)) {
                     report("Root not available.");
                     return;
                 }
-                String script = "apply".equals(action) ? SCRIPT_APPLY
+                String script = "cpumax".equals(action) ? SCRIPT_CPU_MAX
+                        : "complete".equals(action) ? SCRIPT_COMPLETE
                         : "restore".equals(action) ? SCRIPT_RESTORE : SCRIPT_STATUS;
                 int rc = DirtyCloneRoot.rootCommand(getApplicationContext(), script, this);
                 report("exit rc=" + rc);
