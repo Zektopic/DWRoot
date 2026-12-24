@@ -107,8 +107,12 @@ SELinux Enforcing.
   shellcode (`engines/df/libcxx_nokia.S`). When init logs and hits the hook, the
   shellcode calls `fchmodat("/data/local/tmp", 0777)` from init, sets
   `/proc/self/attr/exec = u:r:shell:s0`, and execs
-  `<app nativeLibraryDir>/librshd.so` through `/system/bin/sh -c`. The engine
-  considers it successful when `/dev/dfg3` appears and returns `rc=0`.
+  `<app nativeLibraryDir>/librshd.so` through `/system/bin/sh -c`. A second
+  init child transitions to `vendor_qti_init_shell` via `/vendor/bin/sh` and
+  sets stock-max `performance` CPU governors (and `*kgsl*` devfreq governors
+  where exposed); `fchmodat`/`sysfs` changes are per-boot and thermal
+  protections are unchanged. The engine considers it successful when
+  `/dev/dfg3` appears and returns `rc=0`.
 - **Root server** (`engines/df/nokia/rshd.c`, packaged as `librshd.so`): runs as
   uid 0 in `u:r:shell:s0` and serves commands on the abstract UNIX socket
   `@dwrootd`. It also forks a logcat poller (`DWRootCmd` tag) and writes results

@@ -46,6 +46,15 @@ Enforcing, no KernelSU/APatch manager.
      `allow init shell_exec execute`, `allow init shell process transition`,
      `allow init self setexec`);
    - execs `/system/bin/sh -c "exec <app>/lib/arm64/librshd.so"`.
+   - A second init child execs `/vendor/bin/sh -c` which transitions via the
+     platform type transition `init vendor_shell_exec -> vendor_qti_init_shell`
+     and sets stock-max performance governors:
+     `performance` on all CPU0–7 `scaling_governor` files and, where exposed,
+     `*kgsl*` devfreq `governor` entries. Only the `vendor_qti_init_shell`
+     domain has SELinux `write` on `sysfs_devices_system_cpu` /
+     `vendor_sysfs_devfreq`; the root shell domain is denied. No thermal trip
+     points or thermal-engine limits are changed. CPU governors verified
+     `performance` on all 8 cores after Launch Root.
 5. `librshd.so` runs as uid 0 in `u:r:shell:s0`. It binds abstract AF_UNIX
    socket `@dwrootd` and serves a simple length-prefixed command protocol
    (fork `/system/bin/sh -c`, output + 4-byte exit status). It also forks a
@@ -68,6 +77,57 @@ Enforcing, no KernelSU/APatch manager.
 - `/data/local/tmp` is 0777 after the exploit; root shell can create files there
   (e.g. `librshd.so` writes `.dwroot_out`), which was not possible before due to
   DAC (shell domain has no `capability dac_override` in this policy).
+
+## Battery-optimization and performance controls on Nokia
+
+- Framework controls applied via root server / Termux `nokia-perf apply`:
+  `cmd power set-fixed-performance-mode-enabled true`,
+  `cmd thermalservice override-status 0`, `dumpsys deviceidle disable`,
+  `settings put global low_power 0`.
+- Doze whitelist added via `dumpsys deviceidle whitelist +`: `com.termux`,
+  `com.termux.api`, `com.termux.boot`, `dw.root`.
+- AppOps allowed for Termux: `RUN_IN_BACKGROUND allow`, `WAKE_LOCK allow`
+  (`RUN_ANY_BACKGROUND` does not exist on Android 12).
+- Kernel thermal-engine and CPU/GPU thermal throttling remain active; the
+  Android ThermalService override only changes reported Android thermal status.
+  `getenforce` still reports `Enforcing`.
+- GPU: `/sys/class/kgsl` is `vendor_sysfs_kgsl`, which even
+  `vendor_qti_init_shell` only reads/setattrs (no write); only
+  `vendor_hal_perf` has write. The shellcode sets `performance` on any
+  `/sys/class/devfreq/*kgsl*/governor` that exists; GPU max-clock sysfs
+  (`max_gpuclk`/`gpuclk`) is not writable from our domains, so no explicit GPU
+  frequency lock was applied.
+
+## Termux on Nokia (2026-12-24)
+
+- Installed GitHub debug builds: Termux `v0.118.3`, Termux:API `v0.54.1`,
+  Termux:Boot `v0.8.1` (Android 12, arm64).
+- Termux packages: bootstrap upgraded via Cloudflare mirror
+  (`packages-cf.termux.dev`; the auto-picked `is.mirror.flokinet.net` stalled),
+  `openssh 10.6p2-2`, `termux-api 0.60.1`, `root-repo`, `btop 1.4.8`.
+- SSH: port `8022`, PC key in `~/.ssh/authorized_keys`, host keys generated;
+  login `ssh -p 8022 u0_a31@192.168.1.69`. `~/.termux/boot/start-sshd.sh`
+  configured with `termux-wake-lock` + `sshd`; on the test reboot the
+  Termux:Boot process was killed early and sshd did not auto-start (manual
+  `sshd`/opening Termux starts it; wake lock active).
+- Termux:API permissions granted (camera, mic, location, sensors, storage,
+  contacts, phone/SMS), appops `WRITE_SETTINGS`/`MANAGE_EXTERNAL_STORAGE`;
+  verified battery, sensors, torch.
+- Root bridge from Termux: `$PREFIX/bin/dwroot` writes a command to logcat tag
+  `DWRootCmd`, waits for `/data/local/tmp/.dwroot_out`, and prints output/exit
+  code. Verified `dwroot "id; getenforce"` → uid 0 / Enforcing.
+- Performance helper `$PREFIX/bin/nokia-perf [apply|restore|status]` runs the
+  framework controls via `dwroot` and prints governors/thermal/idle state.
+- **btop** is installed from root-repo but exits unprivileged on Termux
+  ("btop can't do anything useful on Termux without root"); root-repo btop
+  needs uid 0 and a TTY. Termux cannot connect to the shell-domain `@dwrootd`
+  socket (SELinux denies untrusted_app connectto), and `/proc/stat` is denied
+  to unprivileged apps, so btop is not usable from Termux on this device yet.
+- KernelSU is not possible on this device as-is: target `/proc/config.gz`
+  confirms `CONFIG_MODULE_SIG_FORCE=y`, `CONFIG_MODULE_SIG_ALL=y`,
+  `CONFIG_MODULE_SIG_SHA512=y`, `CONFIG_MODULE_SIG_KEY="certs/signing_key.pem"`;
+  unsigned `kernelsu.ko` is rejected at load. The DF init→shell root server is
+  the temporary root substitute (per-boot, no `su` driver/manager).
 
 ## Limits / notes
 

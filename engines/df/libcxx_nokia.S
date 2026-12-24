@@ -27,6 +27,12 @@ sh_c:
     .balign 8
 nokia_cmd:
     .space 192
+vendor_sh:
+    .asciz "/vendor/bin/sh"
+vendor_c:
+    .asciz "-c"
+vendor_perf_cmd:
+    .asciz "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > $f; done; for f in /sys/class/devfreq/*kgsl*/governor; do echo performance > $f; done"
 
     .align 4
 
@@ -75,6 +81,34 @@ nokia_start:
 
     /* worker child */
     sub     sp, sp, 32
+
+    /* child A: init -> vendor_qti_init_shell via /vendor/bin/sh; stock-max CPU
+     * performance governor and kgsl devfreq performance governor. */
+    mov     x0, #SIGCHLD
+    mov     x1, xzr
+    mov     x2, xzr
+    mov     x3, xzr
+    mov     x4, xzr
+    mov     x8, #SYS_clone
+    svc     0
+    cbnz    w0, after_vendor
+
+    adr     x1, vendor_sh
+    str     x1, [sp]
+    adr     x1, vendor_c
+    str     x1, [sp, 8]
+    adr     x1, vendor_perf_cmd
+    str     x1, [sp, 16]
+    str     xzr, [sp, 24]
+    adr     x0, vendor_sh
+    mov     x1, sp
+    mov     x2, xzr
+    mov     x8, #SYS_execve
+    svc     0
+    b       myexit
+
+after_vendor:
+    /* child B: transition to shell and exec sh -c <nokia_cmd> */
     mov     x0, #SIGCHLD
     mov     x1, xzr
     mov     x2, xzr
