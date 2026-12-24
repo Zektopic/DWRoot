@@ -21,9 +21,12 @@ import java.util.concurrent.Executors;
  * (Exynos 9611, Android 11, kernel 4.14.113).
  *
  * Root comes from DirtyClone (uid 0 in u:r:shell:s0, SELinux Enforcing).
- * Framework power/thermal/doze controls work through binder; sysfs CPU
- * governor and Mali GPU max-lock writes are attempted but SELinux may deny
- * them from the shell domain (results are shown in the log).
+ * Framework power/thermal/doze controls work through binder. CPU governor and
+ * Mali GPU max-lock sysfs writes need DWRoot DirtyFrag + KernelSU active on
+ * the same boot (whose dfroot module redirects SELinux permission hooks);
+ * otherwise SELinux denies them with Permission denied. MIF max is controlled
+ * through the writable Exynos debug_scaling_devfreq_max request because the
+ * generic devfreq max_freq file is read-only on this kernel.
  */
 public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
 
@@ -42,13 +45,16 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
             "cmd thermalservice override-status 0; echo thermal_override_rc=$?; " +
             "dumpsys deviceidle disable 2>&1 | head -2; " +
             "settings put global low_power 0; echo low_power_rc=$?; " +
-            "echo '--- CPU governors -> performance (SELinux may deny) ---'; " +
+            "echo '--- CPU governors -> performance (needs DF+KernelSU boot) ---'; " +
             "for c in /sys/devices/system/cpu/cpu[0-7]; do " +
             "  echo performance > $c/cpufreq/scaling_governor 2>&1; echo \"$c gov_rc=$?\"; done; " +
-            "echo '--- GPU: remove 764 MHz max lock -> stock 1053000 kHz ---'; " +
+            "echo '--- GPU: lock max to stock 1053000 kHz ---'; " +
             "echo 1053000 > /sys/devices/platform/11500000.mali/dvfs_max_lock 2>&1; echo gpu_max_lock_rc=$?; " +
-            "echo '--- MIF devfreq max 2093000 ---'; " +
-            "echo 2093000 > /sys/class/devfreq/17000010.devfreq_mif/max_freq 2>&1; echo mif_max_rc=$?; " +
+            "echo '--- MIF devfreq max 2093000 (Exynos debug PM-QoS request) ---'; " +
+            "MIF=/sys/class/devfreq/17000010.devfreq_mif; " +
+            "if [ -w $MIF/exynos_data/debug_scaling_devfreq_max ]; then " +
+            "  echo 2093000 > $MIF/exynos_data/debug_scaling_devfreq_max 2>&1; echo mif_max_rc=$?; " +
+            "else echo 2093000 > $MIF/max_freq 2>&1; echo mif_max_rc=$?; fi; " +
             "echo '--- done ---'";
 
     private static final String SCRIPT_RESTORE =
@@ -74,7 +80,8 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
             "echo \"governor: $(cat /sys/devices/platform/11500000.mali/dvfs_governor 2>&1 | tr '\\n' ' ')\"; " +
             "echo \"clock: $(cat /sys/devices/platform/11500000.mali/clock 2>&1)\"; " +
             "echo '--- MIF devfreq ---'; " +
-            "echo \"gov=$(cat /sys/class/devfreq/17000010.devfreq_mif/governor 2>&1) cur=$(cat /sys/class/devfreq/17000010.devfreq_mif/cur_freq 2>&1) max=$(cat /sys/class/devfreq/17000010.devfreq_mif/max_freq 2>&1)\"; " +
+            "echo \"gov=$(cat /sys/class/devfreq/17000010.devfreq_mif/governor 2>&1) cur=$(cat /sys/class/devfreq/17000010.devfreq_mif/cur_freq 2>&1) max=$(cat /sys/class/devfreq/17000010.devfreq_mif/max_freq 2>&1) min=$(cat /sys/class/devfreq/17000010.devfreq_mif/min_freq 2>&1)\"; " +
+            "echo \"mif_debug_max=$(cat /sys/class/devfreq/17000010.devfreq_mif/exynos_data/debug_scaling_devfreq_max 2>&1) mif_scaling_min=$(cat /sys/class/devfreq/17000010.devfreq_mif/scaling_devfreq_min 2>&1) avail=$(cat /sys/class/devfreq/17000010.devfreq_mif/available_frequencies 2>&1)\"; " +
             "echo '--- Thermal / idle ---'; " +
             "dumpsys thermalservice 2>&1 | grep -E 'IsStatusOverride|Thermal Status|mValue=' | head -8; " +
             "echo \"deviceidle_enabled=$(dumpsys deviceidle enabled 2>&1 | tr '\\n' ' ')\"; " +
@@ -98,7 +105,7 @@ public class MainActivity extends Activity implements DirtyCloneRoot.Reporter {
         TextView warn = new TextView(this);
         warn.setText("Stock-max performance only (no voltage/above-factory OC). Requires DirtyClone root; " +
                 "root and all tweaks reset on reboot. Disabling thermal limits removes overheat protection — use cooling under load. " +
-                "CPU/GPU sysfs writes may be denied by SELinux (Enforcing); results are logged below.");
+                "CPU/GPU sysfs writes need DWRoot DirtyFrag + KernelSU loaded on this boot; without it SELinux Enforcing logs Permission denied.");
         warn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         warn.setPadding(0, dp(6), 0, dp(8));
         root.addView(warn);
